@@ -138,6 +138,14 @@ fn populate(
                 None,
                 false,
             ));
+            choices.append(&rows::action(
+                window,
+                menus,
+                "Export Image…",
+                image_edit::EXPORT,
+                None,
+                false,
+            ));
             for (id, label) in image_edit::OPTIONS {
                 choices.append(&rows::action(
                     window,

@@ -144,6 +144,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
                     texture,
                     edit,
                     Size(width.value_as_int(), height.value_as_int()),
+                    export::Format::Png,
                     notify.clone(),
                 );
             }

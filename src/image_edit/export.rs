@@ -157,9 +157,32 @@ pub fn pixels(
     Ok(image)
 }
 
-pub fn write_png(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    Jpeg(u8),
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg(_) => "jpg",
+        }
+    }
+
+    pub fn accepts(self, path: &Path) -> bool {
+        path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case(self.extension())
+                || matches!(self, Self::Jpeg(_)) && extension.eq_ignore_ascii_case("jpeg")
+        })
+    }
+}
+
+pub fn write(
     image: &gdk_pixbuf::Pixbuf,
     target: &Path,
+    format: Format,
     cancel: &gio::Cancellable,
 ) -> io::Result<()> {
     cancelled(cancel)?;
@@ -183,9 +206,7 @@ pub fn write_png(
         .mode(0o600)
         .open(temporary.0.join("image"))?;
     let stream = gio::UnixOutputStream::take_fd(output.into());
-    image
-        .save_to_streamv(&stream, "png", &[], Some(cancel))
-        .map_err(io::Error::other)?;
+    encode(image, format, &stream, cancel)?;
     stream.close(Some(cancel)).map_err(io::Error::other)?;
     cancelled(cancel)?;
     let current = fs::metadata(parent)?;
@@ -202,6 +223,48 @@ pub fn write_png(
             error
         }
     })
+}
+
+fn encode(
+    image: &gdk_pixbuf::Pixbuf,
+    format: Format,
+    stream: &gio::UnixOutputStream,
+    cancel: &gio::Cancellable,
+) -> io::Result<()> {
+    let flattened = if matches!(format, Format::Jpeg(_)) && image.has_alpha() {
+        let (width, height) = (image.width(), image.height());
+        let background =
+            gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, width, height)
+                .ok_or_else(|| io::Error::other("Could not allocate the JPEG background"))?;
+        background.fill(0xffff_ffff);
+        image.composite(
+            &background,
+            0,
+            0,
+            width,
+            height,
+            0.,
+            0.,
+            1.,
+            1.,
+            gdk_pixbuf::InterpType::Nearest,
+            255,
+        );
+        Some(background)
+    } else {
+        None
+    };
+    let image = flattened.as_ref().unwrap_or(image);
+    let result = match format {
+        Format::Png => image.save_to_streamv(stream, "png", &[], Some(cancel)),
+        Format::Jpeg(quality) => image.save_to_streamv(
+            stream,
+            "jpeg",
+            &[("quality", &quality.clamp(1, 100).to_string())],
+            Some(cancel),
+        ),
+    };
+    result.map_err(io::Error::other)
 }
 
 struct Temporary(PathBuf);
@@ -236,7 +299,7 @@ mod tests {
         let image = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, 7, 13).unwrap();
         image.fill(0x00ffff80);
         let cancel = gio::Cancellable::new();
-        write_png(&image, &path, &cancel).unwrap();
+        write(&image, &path, Format::Png, &cancel).unwrap();
         let loaded = gdk_pixbuf::Pixbuf::from_file(&path).unwrap();
         assert_eq!(
             (loaded.width(), loaded.height(), loaded.has_alpha()),
@@ -245,12 +308,41 @@ mod tests {
         let original = fs::read(&path).unwrap();
         image.fill(0x000000ff);
         assert_eq!(
-            write_png(&image, &path, &cancel).unwrap_err().kind(),
+            write(&image, &path, Format::Png, &cancel)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::AlreadyExists
         );
         cancel.cancel();
-        assert!(write_png(&image, &folder.path().join("cancelled.png"), &cancel).is_err());
+        assert!(
+            write(
+                &image,
+                &folder.path().join("cancelled.png"),
+                Format::Png,
+                &cancel
+            )
+            .is_err()
+        );
         assert_eq!(fs::read(path).unwrap(), original);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn jpeg_flattens_transparency_on_white_and_has_correct_dimensions() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("photo.jpg");
+        let image = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, 23, 31).unwrap();
+        image.fill(0x00000000);
+        write(&image, &path, Format::Jpeg(90), &gio::Cancellable::new()).unwrap();
+        assert!(fs::read(&path).unwrap().starts_with(&[0xff, 0xd8, 0xff]));
+        let result = gdk_pixbuf::Pixbuf::from_file(path).unwrap();
+        assert_eq!(
+            (result.width(), result.height(), result.has_alpha()),
+            (23, 31, false)
+        );
+        assert!(
+            result.read_pixel_bytes().as_ref()[..3]
+                .iter()
+                .all(|component| *component > 250)
+        );
     }
 }

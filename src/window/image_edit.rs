@@ -14,6 +14,7 @@ mod resize;
 mod save;
 pub(super) const CROP: &str = crop::OPEN;
 pub(super) const RESIZE: &str = resize::ACTION;
+pub(super) const EXPORT: &str = save::ACTION;
 
 pub(super) const TRANSFORM: &str = "transform-image";
 pub(super) const OPTIONS: [(&str, &str); 5] = [
@@ -41,6 +42,7 @@ pub(super) fn install(
 ) {
     crop::install(window, view);
     resize::install(window, view, undo);
+    save::install(window, view, undo);
     let action = gio::SimpleAction::new(TRANSFORM, Some(gtk::glib::VariantTy::STRING));
     let weak = window.downgrade();
     let view = view.clone();

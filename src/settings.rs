@@ -296,6 +296,19 @@ fn save_toolbar_preference(name: &str, value: &str) {
         eprintln!("Pivra: could not save {name}: {error}");
     }
 }
+pub fn load_slideshow_duration() -> u32 {
+    load_toolbar_preference("slideshow-duration.conf")
+        .and_then(|value| value.trim().parse().ok())
+        .filter(|duration| crate::slideshow::valid_transition_duration(*duration))
+        .unwrap_or(crate::slideshow::DEFAULT_TRANSITION_MS)
+}
+
+pub fn save_slideshow_duration(duration: u32) {
+    if crate::slideshow::valid_transition_duration(duration) {
+        save_toolbar_preference("slideshow-duration.conf", &duration.to_string());
+    }
+}
+
 pub fn load_slideshow_effect() -> crate::slideshow::Effect {
     load_toolbar_preference("slideshow-transition.conf")
         .as_deref()

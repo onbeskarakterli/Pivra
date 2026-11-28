@@ -9,6 +9,7 @@ use std::{
 pub struct Transition {
     enabled: Cell<bool>,
     effect: Cell<Effect>,
+    duration: Cell<u32>,
     old: gtk::Picture,
     picture: glib::WeakRef<gtk::Picture>,
     source: gtk::WidgetPaintable,
@@ -34,6 +35,7 @@ impl Transition {
         Rc::new(Self {
             enabled: Cell::new(false),
             effect: Cell::new(Effect::Fade),
+            duration: Cell::new(pivra::slideshow::DEFAULT_TRANSITION_MS),
             picture: picture.downgrade(),
             source: gtk::WidgetPaintable::new(None::<&gtk::Widget>),
             old,
@@ -66,6 +68,14 @@ impl Transition {
         self.clear();
         self.update_source();
     }
+    #[allow(
+        dead_code,
+        reason = "Standalone view probes omit slideshow preferences"
+    )]
+    pub fn set_duration(&self, milliseconds: u32) {
+        self.duration.set(milliseconds);
+    }
+
     pub fn clear(&self) {
         if let Some(id) = self.tick.borrow_mut().take() {
             id.remove();
@@ -197,6 +207,7 @@ impl Transition {
         let start = Cell::new(None);
         let weak = Rc::downgrade(self);
         let effect = self.effect.get();
+        let duration_us = f64::from(self.duration.get()) * 1000.;
         let id = self.old.add_tick_callback(move |_, clock| {
             let Some(this) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -205,7 +216,7 @@ impl Transition {
                 start.set(Some(clock.frame_time()));
                 clock.frame_time()
             });
-            let p = ((clock.frame_time() - begin) as f64 / 300_000.).clamp(0., 1.);
+            let p = ((clock.frame_time() - begin) as f64 / duration_us).clamp(0., 1.);
             if p >= 1.
                 || this
                     .picture

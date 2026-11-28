@@ -1101,6 +1101,13 @@ impl ImageView {
     }
     #[allow(
         dead_code,
+        reason = "Standalone view probes omit slideshow preferences"
+    )]
+    pub(super) fn set_slideshow_duration(&self, milliseconds: u32) {
+        self.transition.set_duration(milliseconds);
+    }
+    #[allow(
+        dead_code,
         reason = "Standalone image probes omit window slideshow controls"
     )]
     pub(super) fn on_video_stream(&self, observer: impl Fn(Option<&gtk::MediaFile>) + 'static) {

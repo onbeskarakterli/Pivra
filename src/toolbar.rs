@@ -66,6 +66,44 @@ pub(super) fn slideshow_group(window: &adw::ApplicationWindow) -> gtk::Box {
     error.set_max_width_chars(28);
     error.set_visible(false);
     content.append(&error);
+    let transition_duration = window
+        .lookup_action("slideshow-transition-duration")
+        .expect("duration action");
+    let duration_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let duration_label = gtk::Label::new(Some("Transition duration (ms)"));
+    duration_label.set_hexpand(true);
+    duration_label.set_xalign(0.);
+    let duration = gtk::SpinButton::with_range(
+        f64::from(pivra::slideshow::MIN_TRANSITION_MS),
+        f64::from(pivra::slideshow::MAX_TRANSITION_MS),
+        50.,
+    );
+    duration.set_widget_name("slideshow-transition-duration");
+    duration.set_tooltip_text(Some("Transitions use at most half the photo interval"));
+    duration.set_value(
+        transition_duration
+            .state()
+            .and_then(|state| state.get::<u32>())
+            .map_or(300., f64::from),
+    );
+    duration_label.set_mnemonic_widget(Some(&duration));
+    let selected = transition_duration.clone();
+    duration.connect_value_changed(move |spin| {
+        selected.activate(Some(&(spin.value_as_int() as u32).to_variant()));
+    });
+    let weak_duration = duration.downgrade();
+    transition_duration.connect_notify_local(Some("state"), move |action, _| {
+        if let (Some(spin), Some(value)) = (
+            weak_duration.upgrade(),
+            action.state().and_then(|state| state.get::<u32>()),
+        ) && spin.value_as_int() != value as i32
+        {
+            spin.set_value(f64::from(value));
+        }
+    });
+    duration_row.append(&duration_label);
+    duration_row.append(&duration);
+    content.append(&duration_row);
     popover.set_child(Some(&content));
     button.set_popover(Some(&popover));
     let (weak_window, weak_entry, weak_error, weak_popover) = (

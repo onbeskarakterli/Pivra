@@ -32,6 +32,12 @@ pub(super) fn run(app: &adw::Application) {
         .unwrap()
         .downcast::<gtk::Picture>()
         .unwrap();
+    let duration = window
+        .lookup_action("slideshow-transition-duration")
+        .unwrap();
+    assert_eq!(duration.state().unwrap().get::<u32>(), Some(300));
+    duration.activate(Some(&1501u32.to_variant()));
+    assert_eq!(duration.state().unwrap().get::<u32>(), Some(300));
     for (i, effect) in pivra::slideshow::Effect::ALL.into_iter().enumerate() {
         window
             .lookup_action("slideshow-transition")
@@ -41,6 +47,9 @@ pub(super) fn run(app: &adw::Application) {
         window.lookup_action("image-mode").unwrap().activate(Some(
             &(if i % 2 == 0 { "fit" } else { "fill" }).to_variant(),
         ));
+        let selected: u32 = if i == 0 { 650 } else { 100 };
+        duration.activate(Some(&selected.to_variant()));
+        assert_eq!(pivra::settings::load_slideshow_duration(), selected);
         render_frame::rendered_node(&window, &picture);
         let painted = std::rc::Rc::new(std::cell::Cell::new(false));
         let seen = painted.clone();
@@ -53,6 +62,7 @@ pub(super) fn run(app: &adw::Application) {
                 }
             }
         });
+        let started = Instant::now();
         window
             .lookup_action("slideshow-next")
             .unwrap()
@@ -60,11 +70,20 @@ pub(super) fn run(app: &adw::Application) {
         photo_presented(&window);
         if effect != pivra::slideshow::Effect::None {
             wait("selected effect paints", || painted.get());
+            if i == 0 {
+                duration.activate(Some(&100u32.to_variant()));
+            }
         }
         clock.disconnect(id);
         wait("transition resources released", || {
             !layer.is_visible() && layer.paintable().is_none()
         });
+        if i == 0 {
+            assert!(started.elapsed() >= Duration::from_millis(550));
+        }
+        if effect == pivra::slideshow::Effect::None {
+            assert!(!painted.get());
+        }
         eprintln!(
             "PASS transition {}: painted={} and cleaned",
             effect.id(),

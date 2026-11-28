@@ -43,6 +43,7 @@ pub(super) struct Session {
     view: ImageView,
     running: Cell<bool>,
     clock: RefCell<Clock>,
+    transition_duration: Cell<u32>,
     origin: Instant,
     revision: Cell<Option<u64>>,
     last_path: RefCell<Option<PathBuf>>,
@@ -57,6 +58,14 @@ pub(super) struct Session {
     notice: RefCell<Option<glib::WeakRef<adw::Toast>>>,
 }
 impl Session {
+    fn update_transition_duration(&self) {
+        self.view
+            .set_slideshow_duration(pivra::slideshow::transition_duration(
+                self.transition_duration.get(),
+                self.clock.borrow().interval(),
+            ));
+    }
+
     fn dismiss_notice(&self) {
         if let Some(toast) = self.notice.borrow_mut().take().and_then(|w| w.upgrade()) {
             toast.dismiss();
@@ -471,6 +480,7 @@ pub(super) fn install(
         view,
         running: Cell::new(false),
         clock: RefCell::new(Clock::new(seconds)),
+        transition_duration: Cell::new(pivra::settings::load_slideshow_duration()),
         origin: Instant::now(),
         revision: Cell::new(None),
         last_path: RefCell::new(None),
@@ -538,10 +548,30 @@ pub(super) fn install(
             .clock
             .borrow_mut()
             .set_interval(seconds, state.origin.elapsed());
+        state.update_transition_duration();
         action.set_state(&seconds.to_variant());
         pivra::settings::save_slideshow_interval(seconds);
     });
     window.add_action(&interval);
+    this.update_transition_duration();
+    let duration = gio::SimpleAction::new_stateful(
+        "slideshow-transition-duration",
+        Some(glib::VariantTy::UINT32),
+        &this.transition_duration.get().to_variant(),
+    );
+    let state = this.clone();
+    duration.connect_activate(move |action, value| {
+        if let Some(milliseconds) = value
+            .and_then(|value| value.get::<u32>())
+            .filter(|duration| pivra::slideshow::valid_transition_duration(*duration))
+        {
+            state.transition_duration.set(milliseconds);
+            state.update_transition_duration();
+            action.set_state(&milliseconds.to_variant());
+            pivra::settings::save_slideshow_duration(milliseconds);
+        }
+    });
+    window.add_action(&duration);
     let effect = pivra::settings::load_slideshow_effect();
     this.view.set_slideshow_effect(effect);
     let transition = gio::SimpleAction::new_stateful(

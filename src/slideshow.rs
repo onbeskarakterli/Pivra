@@ -2,6 +2,20 @@
 use crate::{catalog::MediaCollection, media::MediaKind};
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 pub const DEFAULT_SECONDS: u32 = 5;
+pub const DEFAULT_TRANSITION_MS: u32 = 300;
+pub const MIN_TRANSITION_MS: u32 = 100;
+pub const MAX_TRANSITION_MS: u32 = 1500;
+
+pub fn valid_transition_duration(duration: u32) -> bool {
+    (MIN_TRANSITION_MS..=MAX_TRANSITION_MS).contains(&duration)
+}
+
+pub fn transition_duration(duration: u32, interval: Duration) -> u32 {
+    duration
+        .clamp(MIN_TRANSITION_MS, MAX_TRANSITION_MS)
+        .min((interval.as_millis() / 2).min(u128::from(MAX_TRANSITION_MS)) as u32)
+}
+
 pub const INTERVALS: [u32; 5] = [3, 5, 10, 15, 30];
 pub fn valid_interval(seconds: u32) -> bool {
     (1..=3600).contains(&seconds)
@@ -93,6 +107,10 @@ impl Clock {
             ready: false,
         }
     }
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
     pub fn reset(&mut self) {
         self.deadline = None;
         self.remaining = self.interval;
@@ -208,6 +226,16 @@ pub fn target(
                     || crate::discovery::supported_photo(item.path()))
         })
 }
+#[cfg(test)]
+#[test]
+fn transition_duration_reserves_at_least_half_the_interval_for_the_photo() {
+    assert_eq!(transition_duration(300, Duration::from_secs(1)), 300);
+    assert_eq!(transition_duration(1500, Duration::from_secs(1)), 500);
+    assert_eq!(transition_duration(1500, Duration::from_secs(3)), 1500);
+    assert_eq!(transition_duration(0, Duration::from_secs(5)), 100);
+    assert!(!valid_transition_duration(1501));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -98,7 +98,7 @@ fn populate(
         let export = rows::action(
             window,
             menus,
-            "Save Video Frame...",
+            "Save Video Frame",
             video_frame_export::ACTION,
             None,
             true,

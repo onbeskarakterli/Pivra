@@ -1,4 +1,4 @@
-//! The production actions, real decoded frames and native GTK Save dialog.
+//! The production actions save real displayed frames directly as lossless PNG.
 use super::*;
 
 fn named(window: &gtk::Widget, name: &str) -> gtk::Widget {
@@ -8,45 +8,16 @@ fn named(window: &gtk::Widget, name: &str) -> gtk::Widget {
         .unwrap_or_else(|| panic!("missing widget {name}"))
 }
 
-fn dialog(window: &adw::ApplicationWindow, title: &str) -> Option<gtk::Window> {
-    gtk::Window::list_toplevels()
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Window>().ok())
-        .find(|w| {
-            w.is_mapped()
-                && w.title().as_deref() == Some(title)
-                && w.transient_for().as_ref() == Some(window.upcast_ref())
+fn captures(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("source_") && name.ends_with(".png"))
         })
-}
-
-fn button_label(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
-    widgets(root)
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Button>().ok())
-        .find(|button| {
-            button.is_mapped()
-                && button
-                    .label()
-                    .is_some_and(|text| text.trim_start_matches('_') == label)
-        })
-}
-
-fn click_label(root: &gtk::Widget, label: &str) {
-    button_label(root, label)
-        .unwrap_or_else(|| panic!("missing dialog button {label}"))
-        .emit_clicked();
-}
-
-fn filename(window: &gtk::Window) -> gtk::Entry {
-    let mut found = None;
-    wait("native filename entry populated", || {
-        found = widgets(window.upcast_ref())
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Entry>().ok())
-            .find(|entry| entry.is_mapped() && entry.text().ends_with(".png"));
-        found.is_some()
-    });
-    found.unwrap()
+        .collect()
 }
 
 fn verify(path: &std::path::Path, red: bool) {
@@ -105,14 +76,22 @@ pub(super) fn run_export(app: &adw::Application) {
         .filter_map(|w| w.downcast::<gtk::Scale>().ok())
         .find(|s| s.adjustment().step_increment() == 0.001)
         .unwrap();
-    let chooser = || dialog(&window, "Save Video Frame");
-    let key = development_features::native_key;
-    let wait_chooser = || {
-        wait("native save chooser focused", || {
-            chooser().is_some_and(|w| w.is_active())
-        });
-        chooser().unwrap()
+    let no_dialog = || {
+        !gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .any(|w| w.is_mapped() && w.transient_for().as_ref() == Some(window.upcast_ref()))
     };
+    let find_toast = |prefix: &str| {
+        widgets(window.upcast_ref()).iter().find_map(|widget| {
+            widget.is_mapped().then_some(())?;
+            widget.find_property("toast")?;
+            widget
+                .property::<Option<adw::Toast>>("toast")
+                .filter(|toast| toast.title().is_some_and(|title| title.starts_with(prefix)))
+        })
+    };
+    let key = development_features::native_key;
     let stock = std::env::var("PIVRA_VIDEO_BACKEND").as_deref() == Ok("stock");
     wait("playback and export became ready", || {
         action.is_enabled() && playing() && window.is_active()
@@ -128,22 +107,22 @@ pub(super) fn run_export(app: &adw::Application) {
     }
     let rate = speed.state().unwrap();
     key("s");
-    let save = wait_chooser();
-    let entry = filename(&save);
-    let name = entry.text();
-    assert!(name.starts_with("source_00-00-0") && name.ends_with(".png"));
-    // The requested frame is red; the chooser remains open until the stream
-    // has advanced into its blue segment. The output must stay red.
-    wait("video advanced behind chooser", || {
+    wait("S directly saves the playing red frame", || {
+        captures(dir.path()).len() == 1 && find_toast("Video frame saved").is_some()
+    });
+    let playing_notice = find_toast("Video frame saved").unwrap();
+    let red = captures(dir.path()).pop().unwrap();
+    assert!(
+        red.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("source_00-00-0")
+    );
+    verify(&red, true);
+    assert!(no_dialog() && playing() && speed.state() == Some(rate.clone()));
+    wait("video continues playing until blue", || {
         clock.text().starts_with("0:05 /")
     });
-    assert!(playing() && speed.state() == Some(rate.clone()));
-    entry.set_text("playing.png");
-    click_label(save.upcast_ref(), "Save");
-    let png = dir.path().join("playing.png");
-    wait("PNG saved", || png.is_file() && action.is_enabled());
-    verify(&png, true);
-    assert!(playing());
 
     play.emit_clicked();
     wait("video paused on blue frame", || !playing());
@@ -152,13 +131,13 @@ pub(super) fn run_export(app: &adw::Application) {
         .unwrap();
     let text = gtk::Entry::new();
     header.pack_start(&text);
-    wait("window and editable focused after Save", || {
+    wait("window and editable focused", || {
         text.is_mapped() && window.is_active()
     });
     assert!(text.grab_focus());
     key("s");
     wait("S types into a focused entry", || text.text() == "s");
-    assert!(chooser().is_none() && action.is_enabled());
+    assert!(no_dialog() && action.is_enabled() && captures(dir.path()).len() == 1);
     header.remove(&text);
     let position = timeline.value();
     gio::prelude::ActionGroupExt::activate_action(&window, "fullscreen", None);
@@ -180,57 +159,66 @@ pub(super) fn run_export(app: &adw::Application) {
         assert_eq!(row.action_name().as_deref(), Some("win.save-video-frame"));
         row
     };
-    let context = || {
-        let row = context_row(&video);
-        assert!(row.is_sensitive() && row.tooltip_text().is_none());
-        row.emit_clicked();
-        wait_chooser()
-    };
-    let save = context();
-    let cancelled_name = filename(&save).text();
-    save.close();
-    wait("native cancel reenabled export", || action.is_enabled());
-    assert!(!dir.path().join(cancelled_name.as_str()).exists());
-
-    wait("focus returned from cancel", || window.is_active());
-    let save = context();
-    filename(&save).set_text("paused.jpg");
-    click_label(save.upcast_ref(), "Save");
-    let jpeg = dir.path().join("paused.jpg");
-    wait("JPEG saved", || jpeg.is_file() && action.is_enabled());
-    verify(&jpeg, false);
-    assert!(!playing() && speed.state() == Some(rate));
+    let row = context_row(&video);
+    assert!(row.is_sensitive() && row.tooltip_text().is_none());
+    row.emit_clicked();
+    wait(
+        "context action saves the paused blue frame directly",
+        || {
+            captures(dir.path()).len() == 2
+                && find_toast("Video frame saved").is_some_and(|toast| toast != playing_notice)
+        },
+    );
+    let paused_notice = find_toast("Video frame saved").unwrap();
+    let blue = captures(dir.path())
+        .into_iter()
+        .find(|p| p != &red)
+        .unwrap();
+    verify(&blue, false);
+    let blue_bytes = std::fs::read(&blue).unwrap();
+    let stem = blue.file_stem().unwrap().to_str().unwrap();
+    let suffix = |number| dir.path().join(format!("{stem}_{number}.png"));
+    action.activate(None);
+    action.activate(None);
+    wait(
+        "both accepted repeated captures are published with unique names",
+        || {
+            suffix(2).is_file()
+                && suffix(3).is_file()
+                && find_toast("Video frame saved").is_some_and(|toast| toast != paused_notice)
+        },
+    );
+    verify(&suffix(2), false);
+    verify(&suffix(3), false);
+    assert_eq!(std::fs::read(&blue).unwrap(), blue_bytes);
+    assert_eq!(captures(dir.path()).len(), 4);
+    assert!(no_dialog() && !playing() && speed.state() == Some(rate.clone()));
     assert!((position - timeline.value()).abs() < 0.001);
     assert!(!window.lookup_action("undo").unwrap().is_enabled());
 
-    wait("focus returned from JPEG save", || window.is_active());
-    let save = context();
-    filename(&save).set_text("playing.png");
-    click_label(save.upcast_ref(), "Save");
-    let replace_dialog = |parent: &gtk::Window| {
-        gtk::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Window>().ok())
-            .find(|w| {
-                w.transient_for().as_ref() == Some(parent)
-                    && button_label(w.upcast_ref(), "Replace").is_some()
-            })
-    };
-    wait("GTK asks before overwriting", || {
-        replace_dialog(&save).is_some()
-    });
-    verify(&png, true);
-    click_label(replace_dialog(&save).unwrap().upcast_ref(), "Replace");
-    wait("Pivra confirms the existing destination", || {
-        replace_dialog(window.upcast_ref()).is_some()
-    });
-    verify(&png, true);
-    click_label(
-        replace_dialog(window.upcast_ref()).unwrap().upcast_ref(),
-        "Cancel",
-    );
-    wait("replacement cancellation completed", || action.is_enabled());
-    verify(&png, true);
+    use std::os::unix::fs::PermissionsExt;
+    let original_mode = std::fs::metadata(dir.path()).unwrap().permissions();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let fixture = dir.path().join(".permission-probe");
+    match std::fs::File::create(&fixture) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            action.activate(None);
+            wait("unwritable video folder is reported", || {
+                find_toast("Could not save video frame").is_some()
+            });
+            assert!(no_dialog());
+            assert_eq!(captures(dir.path()).len(), 4);
+        }
+        Ok(file) => {
+            drop(file);
+            std::fs::remove_file(&fixture).unwrap();
+            eprintln!("NOT RUN unwritable folder: test user can bypass mode permissions");
+        }
+        Err(error) => panic!("checking test directory permissions: {error}"),
+    }
+    std::fs::set_permissions(dir.path(), original_mode).unwrap();
+
+    action.activate(None);
     let unavailable = dir.path().join("unavailable.mp4");
     std::fs::write(&unavailable, b"not video").unwrap();
     development_features::open_uri(&window, &unavailable);
@@ -240,7 +228,12 @@ pub(super) fn run_export(app: &adw::Application) {
                 .is_some_and(|label| label.text().starts_with("Video:"))
         })
     });
-    assert!(!action.is_enabled() && chooser().is_none());
+    wait(
+        "navigation preserves the already accepted blue capture",
+        || suffix(4).is_file(),
+    );
+    verify(&suffix(4), false);
+    assert!(!action.is_enabled() && no_dialog());
     wait("viewport focused after unavailable video", || {
         window.is_active()
     });
@@ -255,9 +248,18 @@ pub(super) fn run_export(app: &adw::Application) {
     key("Escape");
     development_features::open_uri(&window, &photo);
     assert!(!action.is_enabled());
+    development_features::open_uri(&window, &path);
+    wait("another video capture can be accepted before close", || {
+        action.is_enabled()
+    });
+    action.activate(None);
     window.close();
+    wait(
+        "an accepted capture completes after the video window closes",
+        || captures(dir.path()).len() == 6,
+    );
     eprintln!(
-        "PASS real {} export: native S/menu, pre-dialog red frame, paused blue JPEG, fullscreen, text focus, cancel/replace, unavailable video, retained playback and rate",
+        "PASS real {} export: S/menu, source-sized RGB PNG, playing and paused, collision suffixes, unavailable video, navigation/close and retained playback rate",
         if stock { "stock" } else { "OpenGL" }
     );
 }

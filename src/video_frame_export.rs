@@ -5,7 +5,8 @@ use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
 use std::{
     cell::RefCell,
-    fs::{self, File, Metadata, OpenOptions},
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
     io,
     os::{
         fd::AsRawFd,
@@ -20,14 +21,14 @@ pub(super) const ACTION: &str = "save-video-frame";
 const NO_VIDEO: &str = "No video stream is available";
 const MAX_EDGE: i32 = 8192;
 const MAX_PIXELS: i64 = 8192 * 4320;
-static EXPORTING: AtomicBool = AtomicBool::new(false);
+const MAX_CAPTURES: usize = 2;
+static CAPTURES: [AtomicBool; MAX_CAPTURES] = [const { AtomicBool::new(false) }; MAX_CAPTURES];
 
 struct Export {
     action: gio::SimpleAction,
     window: glib::WeakRef<adw::ApplicationWindow>,
     picture: glib::WeakRef<gtk::Picture>,
     stream: RefCell<Option<(gtk::MediaFile, Vec<glib::SignalHandlerId>)>>,
-    pending: RefCell<Option<gio::Cancellable>>,
     notify: Box<dyn Fn(&str)>,
 }
 
@@ -69,11 +70,7 @@ impl Export {
     fn refresh(&self) {
         let stream = self.stream.borrow();
         let media = stream.as_ref().map(|(media, _)| media);
-        let reason = if self.pending.borrow().is_some() {
-            Some("A frame export is already in progress")
-        } else {
-            self.unavailable(media)
-        };
+        let reason = self.unavailable(media);
         let state = reason.unwrap_or_default().to_variant();
         if self.action.state().as_ref() != Some(&state) {
             if std::env::var_os("PIVRA_TRACE_VIDEO").is_some() {
@@ -115,25 +112,29 @@ impl Export {
         self.refresh();
     }
 
-    fn cancel(&self) {
-        let token = self.pending.borrow().clone();
-        if let Some(token) = token {
-            token.cancel();
-        }
-    }
-
     fn failure(&self, error: &str) {
         (self.notify)(&format!("Could not save video frame: {error}"));
     }
 }
 
-struct Pending(Rc<Export>, gio::Cancellable);
+// A slot covers the on-demand download as well as the worker-owned pixels.
+struct CaptureSlot<'a>(&'a AtomicBool);
 
-impl Drop for Pending {
+impl<'a> CaptureSlot<'a> {
+    fn acquire(slots: &'a [AtomicBool]) -> Option<Self> {
+        slots
+            .iter()
+            .find(|slot| {
+                slot.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            })
+            .map(Self)
+    }
+}
+
+impl Drop for CaptureSlot<'_> {
     fn drop(&mut self) {
-        self.0.pending.borrow_mut().take();
-        EXPORTING.store(false, Ordering::Release);
-        self.0.refresh();
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
@@ -150,7 +151,6 @@ pub(super) fn install(
         window: window.downgrade(),
         picture: view.video_widget().downgrade(),
         stream: RefCell::new(None),
-        pending: RefCell::new(None),
         notify: Box::new(notify),
     });
     // The picture becomes visible after ImageView attaches its stream and is
@@ -174,13 +174,7 @@ pub(super) fn install(
         }
     });
     let closing = export.clone();
-    window.connect_close_request(move |_| {
-        closing.cancel();
-        glib::Propagation::Proceed
-    });
-    let closing = export.clone();
     window.connect_destroy(move |_| {
-        closing.cancel();
         closing.bind(None);
     });
     let weak = Rc::downgrade(&export);
@@ -195,130 +189,47 @@ pub(super) fn install(
         if !export.action.is_enabled() {
             return;
         }
-        if EXPORTING.swap(true, Ordering::AcqRel) {
-            export.failure("another frame export is in progress");
+        let Some(slot) = CaptureSlot::acquire(&CAPTURES) else {
+            export.failure("the frame capture queue is full");
             return;
-        }
-        let cancel = gio::Cancellable::new();
-        export.pending.replace(Some(cancel.clone()));
-        export.refresh();
-        let pending = Pending(export, cancel);
+        };
         let timestamp = view.current_video().map_or(0, |media| media.timestamp());
         let pixels = match view.capture_frame(&path).and_then(Pixels::from_texture) {
             Ok(pixels) => pixels,
             Err(error) => {
-                pending.0.failure(&error);
+                export.failure(&error);
                 return;
             }
         };
-        choose_file(&window, &path, timestamp, pixels, pending);
+        let hold = window.application().map(|app| app.hold());
+        let observer = Rc::downgrade(&export);
+        let job = gio::spawn_blocking(move || {
+            let _slot = slot;
+            write_frame(&path, timestamp, pixels)
+        });
+        glib::MainContext::default().spawn_local(async move {
+            // A captured frame may finish after navigation or the last window
+            // closes. The writer owns CPU pixels and holds no GTK or GL object.
+            let _hold = hold;
+            let result = job
+                .await
+                .map_err(|_| io::Error::other("file worker failed"))
+                .and_then(|result| result);
+            let target = observer.upgrade().filter(|export| {
+                export
+                    .window
+                    .upgrade()
+                    .is_some_and(|window| window.is_visible())
+            });
+            match (target, result) {
+                (Some(export), Ok(())) => (export.notify)("Video frame saved"),
+                (Some(export), Err(error)) => export.failure(&error.to_string()),
+                (None, Err(error)) => eprintln!("Pivra: could not save video frame: {error}"),
+                (None, Ok(())) => {}
+            }
+        });
     });
     window.add_action(&action);
-}
-
-fn choose_file(
-    window: &adw::ApplicationWindow,
-    source: &Path,
-    timestamp: i64,
-    pixels: Pixels,
-    pending: Pending,
-) {
-    let dialog = gtk::FileDialog::builder()
-        .title("Save Video Frame")
-        .accept_label("Save")
-        .initial_name(suggested_name(source, timestamp))
-        .modal(true)
-        .build();
-    if let Some(parent) = source.parent() {
-        dialog.set_initial_folder(Some(&gio::File::for_path(parent)));
-    }
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("PNG or JPEG images (choose by filename extension)"));
-    for suffix in ["png", "jpg", "jpeg"] {
-        filter.add_suffix(suffix);
-    }
-    dialog.set_filters(Some(&gio::ListStore::from_iter([filter])));
-    let cancel = pending.1.clone();
-    dialog.save(Some(window), Some(&cancel), move |result| match result {
-        Ok(file) if !pending.1.is_cancelled() => {
-            let Some(path) = file.path() else {
-                pending.0.failure("choose a local file");
-                return;
-            };
-            let job = gio::spawn_blocking(move || Destination::inspect(path));
-            glib::MainContext::default().spawn_local(async move {
-                match job.await {
-                    Ok(Ok(destination)) => confirm_or_write(destination, pixels, pending),
-                    Ok(Err(error)) if !pending.1.is_cancelled() => pending.0.failure(&error),
-                    Err(_) if !pending.1.is_cancelled() => pending.0.failure("file worker failed"),
-                    _ => {}
-                }
-            });
-        }
-        Err(error)
-            if !pending.1.is_cancelled()
-                && !error.matches(gtk::DialogError::Dismissed)
-                && !error.matches(gtk::DialogError::Cancelled) =>
-        {
-            pending.0.failure(&error.to_string());
-        }
-        _ => {}
-    });
-}
-
-fn confirm_or_write(destination: Destination, pixels: Pixels, pending: Pending) {
-    let Some(window) = pending.0.window.upgrade().filter(|w| w.is_visible()) else {
-        return;
-    };
-    if pending.1.is_cancelled() {
-        return;
-    }
-    if destination.existing.is_none() {
-        write_in_background(&window, destination, pixels, pending);
-        return;
-    }
-    // A native chooser returns a path, not what it saw at that path. Confirm
-    // the existing destination explicitly, including files created meanwhile.
-    let dialog = gtk::AlertDialog::builder()
-        .message("Replace the existing file?")
-        .detail(destination.path.to_string_lossy())
-        .buttons(["Cancel", "Replace"])
-        .cancel_button(0)
-        .default_button(0)
-        .modal(true)
-        .build();
-    let weak = window.downgrade();
-    let cancel = pending.1.clone();
-    dialog.choose(Some(&window), Some(&cancel), move |response| {
-        if response == Ok(1)
-            && !pending.1.is_cancelled()
-            && let Some(window) = weak.upgrade().filter(|w| w.is_visible())
-        {
-            write_in_background(&window, destination, pixels, pending);
-        }
-    });
-}
-
-fn write_in_background(
-    window: &adw::ApplicationWindow,
-    destination: Destination,
-    pixels: Pixels,
-    pending: Pending,
-) {
-    let hold = window.application().map(|app| app.hold());
-    let cancel = pending.1.clone();
-    let job = gio::spawn_blocking(move || destination.write(pixels, &cancel));
-    glib::MainContext::default().spawn_local(async move {
-        let result = job.await;
-        if !pending.1.is_cancelled() {
-            match result {
-                Ok(Ok(())) => (pending.0.notify)("Video frame saved"),
-                Ok(Err(error)) => pending.0.failure(&error.to_string()),
-                Err(_) => pending.0.failure("file worker failed"),
-            }
-        }
-        drop(hold);
-    });
 }
 
 fn suggested_name(source: &Path, timestamp: i64) -> String {
@@ -376,8 +287,8 @@ impl Pixels {
         if !supported_size(width, height) {
             return Err("unsupported frame size".into());
         }
-        // Read back from the renderer's output once. The worker and chooser
-        // retain only sRGB pixels, never a live video or GL/DMA-BUF texture.
+        // Read back from the renderer's output once. The writer retains only
+        // sRGB pixels, never a live video or GL/DMA-BUF texture.
         let mut download = gdk::TextureDownloader::new(&texture);
         download.set_format(gdk::MemoryFormat::R8g8b8);
         download.set_color_state(&gdk::ColorState::srgb());
@@ -397,7 +308,7 @@ impl Pixels {
         })
     }
 
-    fn encode(self, file: File, format: Format, cancel: &gio::Cancellable) -> io::Result<()> {
+    fn encode_png(self, file: File) -> io::Result<()> {
         let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
             &self.bytes,
             gdk_pixbuf::Colorspace::Rgb,
@@ -408,128 +319,63 @@ impl Pixels {
             self.stride,
         );
         let stream = gio::UnixOutputStream::take_fd(file.into());
-        let (kind, options): (&str, &[(&str, &str)]) = match format {
-            Format::Png => ("png", &[]),
-            Format::Jpeg => ("jpeg", &[("quality", "95")]),
-        };
         pixbuf
-            .save_to_streamv(&stream, kind, options, Some(cancel))
+            .save_to_streamv(&stream, "png", &[], gio::Cancellable::NONE)
             .map_err(io::Error::other)?;
-        stream.close(Some(cancel)).map_err(io::Error::other)
+        stream
+            .close(gio::Cancellable::NONE)
+            .map_err(io::Error::other)
     }
 }
 
-#[derive(Clone, Copy)]
-enum Format {
-    Png,
-    Jpeg,
-}
+fn write_frame(source: &Path, timestamp: i64, pixels: Pixels) -> io::Result<()> {
+    let parent = source
+        .parent()
+        .ok_or_else(|| io::Error::other("missing video folder"))?;
+    let directory = File::open(parent)?;
+    let held = directory.metadata()?;
+    let parent_fd = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+    let name = suggested_name(source, timestamp);
+    let stem = name.strip_suffix(".png").expect("PNG output filename");
+    let temporary = Temporary(
+        glib::mkdtemp(parent_fd.join(".pivra-frame-XXXXXX"))
+            .ok_or_else(io::Error::last_os_error)?,
+    );
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(temporary.path())?;
+    pixels.encode_png(output)?;
 
-impl Format {
-    fn from_path(path: &Path) -> Result<Self, &'static str> {
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("png") => Ok(Self::Png),
-            Some("jpg" | "jpeg") => Ok(Self::Jpeg),
-            _ => Err("use a .png, .jpg or .jpeg filename"),
-        }
-    }
-}
-
-struct Destination {
-    path: PathBuf,
-    directory: File,
-    format: Format,
-    existing: Option<Metadata>,
-}
-
-impl Destination {
-    fn inspect(path: PathBuf) -> Result<Self, String> {
-        let format = Format::from_path(&path)?;
-        let parent = path.parent().ok_or("missing output folder")?;
-        let directory = File::open(parent).map_err(|err| err.to_string())?;
-        let existing = current_file(&path).map_err(|err| err.to_string())?;
-        Ok(Self {
-            path,
-            directory,
-            format,
-            existing,
-        })
-    }
-
-    fn write(self, pixels: Pixels, cancel: &gio::Cancellable) -> io::Result<()> {
-        check_cancel(cancel)?;
-        let parent = self
-            .path
-            .parent()
-            .ok_or(io::Error::other("missing output folder"))?;
-        let target = self
-            .path
-            .file_name()
-            .ok_or(io::Error::other("missing output filename"))?;
-        let parent_fd = PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()));
-        let temporary = Temporary(
-            glib::mkdtemp(parent_fd.join(".pivra-frame-XXXXXX"))
-                .ok_or_else(io::Error::last_os_error)?,
-        );
-        let output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(temporary.path())?;
-        pixels.encode(output, self.format, cancel)?;
-        check_cancel(cancel)?;
-
-        let (held, now) = (self.directory.metadata()?, fs::metadata(parent)?);
+    let staged = File::open(&temporary.0)?;
+    for number in 1..=u32::MAX {
+        let now = fs::metadata(parent)?;
         if (held.dev(), held.ino()) != (now.dev(), now.ino()) {
-            return Err(io::Error::other("the output folder changed"));
+            return Err(io::Error::other("the video folder changed"));
         }
-        if let Some(expected) = self.existing {
-            let current = current_file(&parent_fd.join(target))?;
-            if !current.is_some_and(|current| stamp(&current) == stamp(&expected)) {
-                return Err(io::Error::other(
-                    "the existing file changed after confirmation",
-                ));
-            }
-            fs::rename(temporary.path(), parent_fd.join(target))
+        let numbered;
+        let target = if number == 1 {
+            &name
         } else {
-            pivra::rename::move_no_replace(
-                &File::open(&temporary.0)?,
-                std::ffi::OsStr::new("frame"),
-                &self.directory,
-                target,
-            )
+            numbered = format!("{stem}_{number}.png");
+            &numbered
+        };
+        match pivra::rename::move_no_replace(
+            &staged,
+            OsStr::new("frame"),
+            &directory,
+            OsStr::new(target),
+        ) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
-}
-
-fn current_file(path: &Path) -> io::Result<Option<Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
-        Ok(_) => Err(io::Error::other("the output path is not a regular file")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn stamp(meta: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
-    (
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ctime(),
-        meta.ctime_nsec(),
-    )
-}
-
-fn check_cancel(cancel: &gio::Cancellable) -> io::Result<()> {
-    cancel.set_error_if_cancelled().map_err(io::Error::other)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no available PNG filename",
+    ))
 }
 
 struct Temporary(PathBuf);
@@ -588,62 +434,57 @@ mod tests {
     }
 
     #[test]
-    fn writes_real_png_and_jpeg_at_source_size() {
-        let dir = tempfile::tempdir().unwrap();
-        for (extension, magic) in [
-            ("png", &b"\x89PNG\r\n\x1a\n"[..]),
-            ("jpeg", &b"\xff\xd8"[..]),
-        ] {
-            let path = dir.path().join(format!("capture.{extension}"));
-            Destination::inspect(path.clone())
-                .unwrap()
-                .write(red_frame(), &gio::Cancellable::new())
-                .unwrap();
-            assert!(fs::read(&path).unwrap().starts_with(magic));
-            let image = gdk_pixbuf::Pixbuf::from_file(path).unwrap();
-            assert_eq!((image.width(), image.height()), (192, 96));
-            let bytes = image.read_pixel_bytes();
-            if extension == "png" {
-                assert_eq!(&bytes.as_ref()[0..3], &[242, 12, 17]);
-            } else {
-                assert!(bytes[0] >= 235 && bytes[1] < 25 && bytes[2] < 25);
-            }
-        }
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    fn capture_slots_are_bounded_and_released() {
+        let slots = [const { AtomicBool::new(false) }; MAX_CAPTURES];
+        let first = CaptureSlot::acquire(&slots).unwrap();
+        let second = CaptureSlot::acquire(&slots).unwrap();
+        assert!(CaptureSlot::acquire(&slots).is_none());
+        drop(first);
+        assert!(CaptureSlot::acquire(&slots).is_some());
+        drop(second);
+        assert!(slots.iter().all(|slot| !slot.load(Ordering::Relaxed)));
     }
 
     #[test]
-    fn rejects_late_collision_changed_target_symlink_and_cancel() {
+    fn concurrent_pngs_keep_existing_files_and_both_captured_frames() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("frame.png");
-        let cancel = gio::Cancellable::new();
-        let fresh = Destination::inspect(path.clone()).unwrap();
-        fs::write(&path, b"new arrival").unwrap();
-        assert_eq!(
-            fresh.write(red_frame(), &cancel).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"new arrival");
-        let approved = Destination::inspect(path.clone()).unwrap();
-        fs::write(&path, b"external edit").unwrap();
-        assert!(approved.write(red_frame(), &cancel).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"external edit");
-        let approved = Destination::inspect(path.clone()).unwrap();
-        approved.write(red_frame(), &cancel).unwrap();
-        assert!(fs::read(&path).unwrap().starts_with(b"\x89PNG"));
+        let source = dir.path().join("source.mp4");
+        let timestamp = 350_000;
+        let first = dir.path().join(suggested_name(&source, timestamp));
+        fs::write(&first, b"already exported").unwrap();
+        let blue = Pixels {
+            bytes: glib::Bytes::from_owned([11, 20, 241].repeat(192 * 96)),
+            ..red_frame()
+        };
+        std::thread::scope(|scope| {
+            let red = scope.spawn(|| write_frame(&source, timestamp, red_frame()));
+            let blue = scope.spawn(|| write_frame(&source, timestamp, blue));
+            red.join().unwrap().unwrap();
+            blue.join().unwrap().unwrap();
+        });
+        assert_eq!(fs::read(first).unwrap(), b"already exported");
+        let mut colors = Vec::new();
+        for suffix in [2, 3] {
+            let path = dir.path().join(format!("source_00-00-00-350_{suffix}.png"));
+            assert!(fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+            let image = gdk_pixbuf::Pixbuf::from_file(path).unwrap();
+            assert_eq!((image.width(), image.height()), (192, 96));
+            colors.push(image.read_pixel_bytes().as_ref()[0..3].to_vec());
+        }
+        colors.sort();
+        assert_eq!(colors, [vec![11, 20, 241], vec![242, 12, 17]]);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
 
-        let link = dir.path().join("unsafe.png");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(Destination::inspect(link).is_err());
-        let absent = dir.path().join("cancel.png");
-        cancel.cancel();
-        assert!(
-            Destination::inspect(absent.clone())
-                .unwrap()
-                .write(red_frame(), &cancel)
-                .is_err()
-        );
-        assert!(!absent.exists());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    #[test]
+    fn missing_or_unusable_video_directory_never_redirects_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular = dir.path().join("not-a-folder");
+        fs::write(&regular, b"keep").unwrap();
+        for parent in [regular.clone(), dir.path().join("missing")] {
+            assert!(write_frame(&parent.join("source.mp4"), 0, red_frame()).is_err());
+        }
+        assert_eq!(fs::read(&regular).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

@@ -70,7 +70,8 @@ adds image comparison, thumbnail multi-selection, grouped file operations
 and Undo, sorting, clipboard actions, video speed control and frame export.
 Copy To and Move To offer an explicit Overwrite choice for existing files.
 The development shortcuts include Ctrl+Shift+C for comparison, Ctrl+C for
-file clipboard contents, Ctrl+Z for Undo and S for video frame export.
+file clipboard contents, Ctrl+Z for Undo and S to save the current video frame
+as a PNG beside the video.
 [Development features and acceptance checklist](docs/development/V0.2.9_FEATURES.md) ·
 [Development guide](docs/development/README.md)
 The [validation record](docs/releases/PIVRA_V0.2.8_RC_VALIDATION.md) tracks

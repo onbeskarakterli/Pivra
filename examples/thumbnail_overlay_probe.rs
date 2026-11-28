@@ -53,6 +53,13 @@ mod image_loader {
         Native(native_image_loader::LoadedFrame),
     }
     impl LoadedFrame {
+        pub fn delay(&self) -> Option<std::time::Duration> {
+            match self {
+                Self::Native(frame) => frame.delay(),
+                _ => None,
+            }
+        }
+
         pub fn texture(&self) -> gdk::Texture {
             match self {
                 Self::Native(frame) => return frame.texture(),

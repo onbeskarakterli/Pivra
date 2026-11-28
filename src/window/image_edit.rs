@@ -5,6 +5,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio};
 use pivra::image_edit::Operation;
 
+#[path = "image_edit/batch.rs"]
+mod batch;
 #[path = "image_edit/crop.rs"]
 mod crop;
 
@@ -12,6 +14,7 @@ mod crop;
 mod resize;
 #[path = "image_edit/save.rs"]
 mod save;
+pub(super) const BATCH: &str = batch::ACTION;
 pub(super) const CROP: &str = crop::OPEN;
 pub(super) const RESIZE: &str = resize::ACTION;
 pub(super) const EXPORT: &str = save::ACTION;
@@ -40,6 +43,7 @@ pub(super) fn install(
     view: &ImageView,
     undo: &std::rc::Rc<super::undo::Undo>,
 ) {
+    batch::install(window, view, undo);
     crop::install(window, view);
     resize::install(window, view, undo);
     save::install(window, view, undo);

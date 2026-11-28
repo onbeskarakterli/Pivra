@@ -16,6 +16,13 @@ mod image_loader {
         Controlled(i32, i32),
     }
     impl LoadedFrame {
+        pub fn delay(&self) -> Option<std::time::Duration> {
+            match self {
+                Self::Native(frame) => frame.delay(),
+                _ => None,
+            }
+        }
+
         pub fn texture(&self) -> gdk::Texture {
             match self {
                 Self::Native(frame) => frame.texture(),

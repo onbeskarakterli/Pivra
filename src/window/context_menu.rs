@@ -158,6 +158,9 @@ fn populate(
             }
         });
     }
+    if marked > 0 && !slideshow::active(window) {
+        add("Convert Selected Images…", image_edit::BATCH);
+    }
     add("Zoom", "context-zoom");
     add_submenu(
         &content,

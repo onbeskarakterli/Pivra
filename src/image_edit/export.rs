@@ -185,6 +185,16 @@ pub fn write(
     format: Format,
     cancel: &gio::Cancellable,
 ) -> io::Result<()> {
+    write_with_policy(image, target, format, false, cancel)
+}
+
+pub fn write_with_policy(
+    image: &gdk_pixbuf::Pixbuf,
+    target: &Path,
+    format: Format,
+    keep_both: bool,
+    cancel: &gio::Cancellable,
+) -> io::Result<()> {
     cancelled(cancel)?;
     let parent = target
         .parent()
@@ -213,16 +223,22 @@ pub fn write(
     if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
         return Err(io::Error::other("The destination folder changed"));
     }
-    move_no_replace(&staged, OsStr::new("image"), &directory, name).map_err(|error| {
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Choose a new filename. Existing files are kept",
-            )
-        } else {
-            error
+    let mut candidate = name.to_owned();
+    for suffix in 2..=1025 {
+        cancelled(cancel)?;
+        match move_no_replace(&staged, OsStr::new("image"), &directory, &candidate) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && keep_both => {
+                let mut next = target.file_stem().unwrap_or_default().to_owned();
+                next.push(format!(" ({suffix}).{}", format.extension()));
+                candidate = next;
+            }
+            result => return result,
         }
-    })
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "No available output filename",
+    ))
 }
 
 fn encode(
@@ -325,6 +341,21 @@ mod tests {
         );
         assert_eq!(fs::read(path).unwrap(), original);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn keep_both_publishes_a_new_unicode_name_without_touching_a_conflict() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("çekim-converted.png");
+        fs::write(&path, b"existing").unwrap();
+        let image = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, 4, 7).unwrap();
+        image.fill(0x00ffff80);
+        write_with_policy(&image, &path, Format::Png, true, &gio::Cancellable::new()).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"existing");
+        let output =
+            gdk_pixbuf::Pixbuf::from_file(folder.path().join("çekim-converted (2).png")).unwrap();
+        assert_eq!((output.width(), output.height()), (4, 7));
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
     }
     #[test]
     fn jpeg_flattens_transparency_on_white_and_has_correct_dimensions() {

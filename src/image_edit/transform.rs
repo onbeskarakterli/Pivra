@@ -3,6 +3,8 @@
 #[path = "crop.rs"]
 mod crop;
 pub use crop::Crop;
+#[path = "export.rs"]
+pub mod export;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Edit {

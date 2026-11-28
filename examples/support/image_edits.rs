@@ -77,8 +77,30 @@ pub(super) fn run(app: &adw::Application) {
     wait("navigation resets temporary crop", || {
         size() == Some((64, 32))
     });
+    action("resize-image").activate(None);
+    let dialog = gtk::Window::list_toplevels()
+        .iter()
+        .filter_map(|w| w.downcast_ref::<adw::MessageDialog>())
+        .find(|dialog| dialog.is_visible())
+        .cloned()
+        .unwrap();
+    let spin = |name: &str| {
+        widgets(dialog.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == name)
+            .and_downcast::<gtk::SpinButton>()
+            .unwrap()
+    };
+    spin("resize-percent").set_value(50.);
+    assert_eq!(spin("resize-width").value_as_int(), 32);
+    assert_eq!(spin("resize-height").value_as_int(), 16);
+    spin("resize-width").set_value(128.);
+    assert_eq!(spin("resize-height").value_as_int(), 64);
+    dialog.close();
+    assert_eq!(size(), Some((64, 32)));
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     owner.close();
     eprintln!(
-        "PASS image orientation actions, crop ratio, Escape, Apply, unchanged source and navigation reset"
+        "PASS image orientation actions, crop ratio, Escape, Apply, unchanged source, resize controls/cancel and navigation reset"
     );
 }

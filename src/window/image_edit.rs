@@ -8,7 +8,12 @@ use pivra::image_edit::Operation;
 #[path = "image_edit/crop.rs"]
 mod crop;
 
+#[path = "image_edit/resize.rs"]
+mod resize;
+#[path = "image_edit/save.rs"]
+mod save;
 pub(super) const CROP: &str = crop::OPEN;
+pub(super) const RESIZE: &str = resize::ACTION;
 
 pub(super) const TRANSFORM: &str = "transform-image";
 pub(super) const OPTIONS: [(&str, &str); 5] = [
@@ -19,8 +24,23 @@ pub(super) const OPTIONS: [(&str, &str); 5] = [
     ("reset", "Reset Transformations"),
 ];
 
-pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
+fn source(
+    window: &adw::ApplicationWindow,
+    view: &ImageView,
+) -> Option<(std::path::PathBuf, gdk::Texture, pivra::image_edit::Edit)> {
+    let state = window.lookup_action("context-media")?.state()?;
+    let path = gio::File::for_uri(state.str()?).path()?;
+    let (texture, edit) = view.edit_source()?;
+    Some((path, texture, edit))
+}
+
+pub(super) fn install(
+    window: &adw::ApplicationWindow,
+    view: &ImageView,
+    undo: &std::rc::Rc<super::undo::Undo>,
+) {
     crop::install(window, view);
+    resize::install(window, view, undo);
     let action = gio::SimpleAction::new(TRANSFORM, Some(gtk::glib::VariantTy::STRING));
     let weak = window.downgrade();
     let view = view.clone();

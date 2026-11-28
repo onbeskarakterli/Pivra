@@ -1078,7 +1078,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             current_toast.clone(),
         );
         clipboard::install(&window, context.clone(), &view, &undo);
-        image_edit::install(&window, &view);
+        image_edit::install(&window, &view, &undo);
         media_sort_action::install(&window, &title, context.clone(), &view);
         batch_operations::install_transfers(&window, context.clone(), &view, &undo);
         compare_view::install(&window, &pages, &view, undo.clone());

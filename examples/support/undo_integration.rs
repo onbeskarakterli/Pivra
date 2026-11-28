@@ -27,6 +27,7 @@ pub(super) fn run(app: &adw::Application) {
     std::fs::create_dir_all(&data).unwrap();
     let from = tempfile::tempdir_in(&data).unwrap();
     let to = tempfile::tempdir_in(&data).unwrap();
+    let copies = tempfile::tempdir_in(&data).unwrap();
     let base = from.path();
     let names = ["1.png", "2.mp4", "3-photo.png", "4.png"];
     let video = std::env::args().find(|s| s.ends_with(".mp4")).unwrap();
@@ -113,6 +114,74 @@ pub(super) fn run(app: &adw::Application) {
         });
     };
     let completed = || window.lookup_action("undo").unwrap().is_enabled();
+    let choose_destination = |action, destination: &std::path::Path| {
+        eprintln!("TRANSFER_PROBE {action} {}", destination.display());
+        focused();
+        activate(action);
+        let picker = dialog();
+        wait("folder chooser active", || picker.is_active());
+        key("ctrl+l");
+        wait("folder chooser editable location", || {
+            gtk::prelude::GtkWindowExt::focus(&picker).is_some_and(|w| w.is::<gtk::Editable>())
+        });
+        let location = gtk::prelude::GtkWindowExt::focus(&picker)
+            .and_downcast::<gtk::Editable>()
+            .unwrap();
+        location.set_text(destination.to_str().unwrap());
+        key("Return");
+        picker
+    };
+    let conflict_dialog = |picker: &gtk::Window| {
+        wait("folder chooser accepted the destination", || {
+            !picker.is_mapped()
+        });
+        wait("actual filename collision prompts for a policy", || {
+            transient(&window).is_some_and(|w| &w != picker)
+        });
+        let prompt = dialog();
+        assert!(widgets(prompt.upcast_ref()).iter().any(|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.text() == "1 filename already exists")
+        }));
+        prompt
+    };
+    let toast_visible = |title: &str| {
+        widgets(window.upcast_ref()).iter().any(|widget| {
+            widget.is_mapped()
+                && widget.find_property("toast").is_some()
+                && widget
+                    .property::<Option<adw::Toast>>("toast")
+                    .is_some_and(|toast| toast.title().as_deref() == Some(title))
+        })
+    };
+    let copy = copies.path().join(names[2]);
+    choose_destination("copy-to", copies.path());
+    wait(
+        "Copy To with a free filename requires no collision response",
+        || copy.is_file() && toast_visible("1 files copied"),
+    );
+    assert!(!completed());
+    std::fs::write(&copy, b"existing").unwrap();
+    let picker = choose_destination("copy-to", copies.path());
+    button(&conflict_dialog(&picker), "Cancel");
+    focused();
+    pump();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(copies.path()).unwrap().count(), 1);
+    let picker = choose_destination("copy-to", copies.path());
+    button(&conflict_dialog(&picker), "Keep Both");
+    wait(
+        "Keep Both preserves the original filename and publishes a suffixed copy",
+        || copies.path().join("3-photo (2).png").is_file(),
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), b"existing");
+    assert_eq!(
+        std::fs::read(copies.path().join("3-photo (2).png")).unwrap(),
+        std::fs::read(base.join(names[2])).unwrap()
+    );
+    assert!(!completed());
+
     let unname = "3-single.png";
     focused();
     key("F2");
@@ -147,37 +216,33 @@ pub(super) fn run(app: &adw::Application) {
     focused();
 
     mark_pair(0, 1);
-    activate("move-to");
-    let picker = dialog();
-    wait("folder chooser active", || picker.is_active());
-    key("ctrl+l");
-    wait("folder chooser editable location", || {
-        gtk::prelude::GtkWindowExt::focus(&picker).is_some_and(|w| w.is::<gtk::Editable>())
-    });
-    assert!(
-        std::process::Command::new("xdotool")
-            .args([
-                "type",
-                "--clearmodifiers",
-                "--",
-                to.path().to_str().unwrap()
-            ])
-            .status()
-            .unwrap()
-            .success()
+    let collision = copies.path().join(numbered[0]);
+    std::fs::write(&collision, b"existing numbered file").unwrap();
+    let picker = choose_destination("copy-to", copies.path());
+    button(&conflict_dialog(&picker), "Skip Existing");
+    wait(
+        "Skip Existing copies the free file and reports the skipped filename",
+        || {
+            copies.path().join(numbered[1]).is_file()
+                && toast_visible("1 of 2 files copied · 1 skipped due to filename conflicts")
+        },
     );
-    key("Return");
-    wait("move conflict policy confirmation", || {
-        transient(&window).is_some_and(|w| w != picker)
-    });
-    button(&dialog(), "Skip Existing");
-    wait("grouped Move recorded", || {
-        numbered
-            .into_iter()
-            .all(|name| to.path().join(name).is_file())
-            && numbered.into_iter().all(|name| !base.join(name).exists())
-            && completed()
-    });
+    assert_eq!(
+        std::fs::read(&collision).unwrap(),
+        b"existing numbered file"
+    );
+    assert!(numbered.into_iter().all(|name| base.join(name).is_file()));
+    choose_destination("move-to", to.path());
+    wait(
+        "grouped Move requires no conflict response and records Undo",
+        || {
+            numbered
+                .into_iter()
+                .all(|name| to.path().join(name).is_file())
+                && numbered.into_iter().all(|name| !base.join(name).exists())
+                && completed()
+        },
+    );
 
     for (label, expected) in [
         ("Move reverses both transfers", &numbered[..]),
@@ -202,6 +267,6 @@ pub(super) fn run(app: &adw::Application) {
     );
     window.close();
     eprintln!(
-        "PASS one GTK history: single Rename → batch Trash → batch Rename → group Move, four Ctrl+Z presses in reverse order"
+        "PASS GTK transfers: no prompt for free Copy/Move, real collision Cancel/Keep Both/Skip, partial Copy, and grouped Move in chronological Undo"
     );
 }

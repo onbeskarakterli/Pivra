@@ -5,7 +5,13 @@ use super::{
 };
 use adw::prelude::*;
 use gtk::{gio, glib};
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Mutex};
+use std::{
+    cell::RefCell,
+    io,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 #[path = "batch_operations/transfer.rs"]
 mod transfer;
 
@@ -228,7 +234,6 @@ pub(super) fn install_transfers(
             let verb = if moving { "Move" } else { "Copy" };
             let chooser = file_chooser::media_dialog(&format!("{verb} Media To"));
             chooser.set_initial_folder(paths[0].parent().map(gio::File::for_path).as_ref());
-            let count = paths.len();
             let capture = gio::spawn_blocking(move || {
                 paths
                     .into_iter()
@@ -263,22 +268,37 @@ pub(super) fn install_transfers(
                         return;
                     };
                     let location = path.to_string_lossy().into_owned();
-                    let job = gio::spawn_blocking(move || transfer::Directory::open(path));
-                    let to = match job.await {
-                        Ok(Ok(to)) => to,
-                        _ => {
-                            history.notify("Could not access the destination folder");
-                            return;
-                        }
+                    let job = gio::spawn_blocking(move || {
+                        let to = transfer::Directory::open(path)?;
+                        let conflicts = to.conflict_count(&sources, moving)?;
+                        Ok::<_, io::Error>((to, sources, conflicts))
+                    });
+                    let Ok(Ok((to, sources, conflicts))) = job.await else {
+                        history.notify("Could not inspect the destination folder");
+                        return;
                     };
                     let Some(window) = weak.upgrade().filter(|window| window.is_visible()) else {
                         return;
                     };
+                    let pending = PendingTransfer {
+                        to,
+                        sources,
+                        moving,
+                        permit,
+                        history,
+                    };
+                    if conflicts == 0 {
+                        pending.start(&window, None);
+                        return;
+                    }
+                    let message = if conflicts == 1 {
+                        "1 filename already exists".into()
+                    } else {
+                        format!("{conflicts} filenames already exist")
+                    };
                     let confirm = gtk::AlertDialog::builder()
-                        .message(format!("{verb} {count} files?"))
-                        .detail(format!(
-                            "{location}\nChoose what to do when a filename already exists."
-                        ))
+                        .message(message)
+                        .detail(location)
                         .buttons(["Cancel", "Skip Existing", "Keep Both"])
                         .cancel_button(0)
                         .default_button(0)
@@ -291,115 +311,132 @@ pub(super) fn install_transfers(
                             Ok(2) => transfer::Collision::KeepBoth,
                             _ => return,
                         };
-                        let Some(window) = weak.upgrade().filter(|window| window.is_visible())
-                        else {
-                            return;
-                        };
-                        let dialog = adw::MessageDialog::new(
-                            Some(&window),
-                            Some("File transfer"),
-                            Some("Transferring media…"),
-                        );
-                        dialog.add_response("cancel", "Cancel");
-                        dialog.set_close_response("cancel");
-                        let cancel = gio::Cancellable::new();
-                        let token = cancel.clone();
-                        dialog.connect_response(None, move |_, _| token.cancel());
-                        let closing = cancel.clone();
-                        let on_close = window.connect_close_request(move |_| {
-                            closing.cancel();
-                            glib::Propagation::Proceed
-                        });
-                        let owner = window.downgrade();
-                        dialog.present();
-                        let hold = window.application().map(|app| app.hold());
-                        let job = gio::spawn_blocking(move || {
-                            undo::run_file_operation(|| {
-                                let (mut created, mut removed, mut receipts) =
-                                    (Vec::new(), Vec::new(), Vec::new());
-                                let mut failure = None;
-                                let mut skipped = 0;
-                                for source in sources {
-                                    if cancel.is_cancelled() {
-                                        failure = Some("Cancelled".into());
-                                        break;
-                                    }
-                                    let source = match source {
-                                        Ok(source) => source,
-                                        Err(error) => {
-                                            failure.get_or_insert_with(|| error.to_string());
-                                            continue;
-                                        }
-                                    };
-                                    match source.transfer(&to, moving, collision, &cancel) {
-                                        Ok(result) => {
-                                            created.push(result.name.clone());
-                                            if moving {
-                                                let receipt = transfer::Moved::new(
-                                                    source,
-                                                    to.clone(),
-                                                    result,
-                                                );
-                                                removed.push(receipt.original_path().to_owned());
-                                                receipts.push(receipt);
-                                            }
-                                        }
-                                        Err(error)
-                                            if error.kind()
-                                                == std::io::ErrorKind::AlreadyExists =>
-                                        {
-                                            skipped += 1
-                                        }
-                                        Err(error) => {
-                                            failure.get_or_insert_with(|| error.to_string());
-                                        }
-                                    }
-                                }
-                                (created, removed, receipts, failure, skipped)
-                            })
-                        });
-                        glib::MainContext::default().spawn_local(async move {
-                            let _permit = permit;
-                            let _hold = hold;
-                            let result = job.await;
-                            if let Some(window) = owner.upgrade() {
-                                window.disconnect(on_close);
-                            }
-                            dialog.close();
-                            let Ok((created, removed, receipts, failure, skipped)) = result else {
-                                history.notify("File transfer worker failed");
-                                return;
-                            };
-                            let done = created.len();
-                            history.removed(&removed);
-                            history.restored_many(created);
-                            let verb = if moving { "moved" } else { "copied" };
-                            let suffix = if let Some(failure) = failure {
-                                format!(" · {failure}")
-                            } else if skipped > 0 {
-                                format!(" · {skipped} skipped")
-                            } else {
-                                String::new()
-                            };
-                            let title = if done == count {
-                                format!("{done} files {verb}")
-                            } else {
-                                format!("{done} of {count} files {verb}{suffix}")
-                            };
-                            if receipts.is_empty() {
-                                history.notify(&title);
-                            } else {
-                                history.record(
-                                    Operation::MoveGroup(MoveGroup(Mutex::new(receipts))),
-                                    &title,
-                                );
-                            }
-                        });
+                        if let Some(window) = weak.upgrade().filter(|window| window.is_visible()) {
+                            pending.start(&window, Some(collision));
+                        }
                     });
                 });
             });
         });
         window.add_action(&action);
+    }
+}
+
+struct PendingTransfer {
+    to: Arc<transfer::Directory>,
+    sources: Vec<io::Result<transfer::Source>>,
+    moving: bool,
+    permit: undo::Permit,
+    history: Rc<Undo>,
+}
+
+impl PendingTransfer {
+    fn start(self, window: &adw::ApplicationWindow, collision: Option<transfer::Collision>) {
+        let Self {
+            to,
+            sources,
+            moving,
+            permit,
+            history,
+        } = self;
+        let dialog = adw::MessageDialog::new(
+            Some(window),
+            Some("File transfer"),
+            Some("Transferring media…"),
+        );
+        dialog.add_response("cancel", "Cancel");
+        dialog.set_close_response("cancel");
+        let cancel = gio::Cancellable::new();
+        let token = cancel.clone();
+        dialog.connect_response(None, move |_, _| token.cancel());
+        let closing = cancel.clone();
+        let on_close = window.connect_close_request(move |_| {
+            closing.cancel();
+            glib::Propagation::Proceed
+        });
+        let owner = window.downgrade();
+        dialog.present();
+        let hold = window.application().map(|app| app.hold());
+        let count = sources.len();
+        let policy = collision.unwrap_or(transfer::Collision::Skip);
+        let job = gio::spawn_blocking(move || {
+            undo::run_file_operation(|| {
+                let (mut created, mut removed, mut receipts) = (Vec::new(), Vec::new(), Vec::new());
+                let mut failure = None;
+                let mut skipped = 0;
+                for source in sources {
+                    if cancel.is_cancelled() {
+                        failure = Some("Cancelled".into());
+                        break;
+                    }
+                    let source = match source {
+                        Ok(source) => source,
+                        Err(error) => {
+                            failure.get_or_insert_with(|| error.to_string());
+                            continue;
+                        }
+                    };
+                    match source.transfer(&to, moving, policy, &cancel) {
+                        Ok(result) => {
+                            created.push(result.name.clone());
+                            if moving {
+                                let receipt = transfer::Moved::new(source, to.clone(), result);
+                                removed.push(receipt.original_path().to_owned());
+                                receipts.push(receipt);
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => skipped += 1,
+                        Err(error) => {
+                            failure.get_or_insert_with(|| error.to_string());
+                        }
+                    }
+                }
+                (created, removed, receipts, failure, skipped)
+            })
+        });
+        glib::MainContext::default().spawn_local(async move {
+            let _permit = permit;
+            let _hold = hold;
+            let result = job.await;
+            if let Some(window) = owner.upgrade() {
+                window.disconnect(on_close);
+            }
+            dialog.close();
+            let Ok((created, removed, receipts, failure, skipped)) = result else {
+                history.notify("File transfer worker failed");
+                return;
+            };
+            let done = created.len();
+            history.removed(&removed);
+            history.restored_many(created);
+            let verb = if moving { "moved" } else { "copied" };
+            let mut title = if done == count {
+                format!("{done} files {verb}")
+            } else {
+                format!("{done} of {count} files {verb}")
+            };
+            if skipped > 0 {
+                let when = if collision.is_none() {
+                    " discovered after the check"
+                } else {
+                    ""
+                };
+                title.push_str(&format!(
+                    " · {skipped} skipped due to filename conflicts{when}"
+                ));
+            }
+            if let Some(failure) = failure {
+                title.push_str(&format!(" · {failure}"));
+            }
+            if receipts.is_empty() {
+                history.notify(&title);
+            } else {
+                history.record(
+                    Operation::MoveGroup(MoveGroup(Mutex::new(receipts))),
+                    &title,
+                );
+            }
+        });
     }
 }
 

@@ -33,6 +33,28 @@ impl Directory {
         Ok(Arc::new(Self { path, file }))
     }
 
+    pub(super) fn conflict_count(
+        &self,
+        sources: &[io::Result<Source>],
+        moving: bool,
+    ) -> io::Result<usize> {
+        self.current()?;
+        let destination = self.descriptor_path();
+        let mut count = 0;
+        for source in sources.iter().filter_map(|source| source.as_ref().ok()) {
+            // Moving a file back to its own folder cannot use either policy.
+            if moving && source.is_in(self)? {
+                continue;
+            }
+            // This check is advisory. The transfer still validates the
+            // directory and handles per-file errors at publication.
+            if fs::symlink_metadata(destination.join(source.name())).is_ok() {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     fn current(&self) -> io::Result<()> {
         if inode(&self.file.metadata()?) != inode(&fs::metadata(&self.path)?) {
             return Err(io::Error::other("The folder changed"));
@@ -90,6 +112,10 @@ impl Source {
         self.path.file_name().expect("captured filename")
     }
 
+    fn is_in(&self, directory: &Directory) -> io::Result<bool> {
+        Ok(inode(&self.dir.file.metadata()?) == inode(&directory.file.metadata()?))
+    }
+
     pub(super) fn transfer(
         &self,
         to: &Arc<Directory>,
@@ -111,11 +137,8 @@ impl Source {
         cancelled(cancel)?;
         let original = self.check_current()?;
         to.current()?;
-        if moving && inode(&self.dir.file.metadata()?) == inode(&to.file.metadata()?) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "The file is already in that folder",
-            ));
+        if moving && self.is_in(to)? {
+            return Err(io::Error::other("The file is already in that folder"));
         }
         if moving && original.dev() == to.file.metadata()?.dev() {
             let held = self.file.try_clone()?;
@@ -405,6 +428,54 @@ impl Drop for Staging {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisory_check_counts_existing_names_in_a_mixed_batch() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let sources = ["photo.png", "video.mp4"].map(|name| {
+            let path = from.path().join(name);
+            fs::write(&path, name).unwrap();
+            Source::capture(path)
+        });
+        let folder = Directory::open(to.path().to_owned()).unwrap();
+        for moving in [false, true] {
+            assert_eq!(folder.conflict_count(&sources, moving).unwrap(), 0);
+        }
+        // Even a dangling symlink occupies the filename.
+        std::os::unix::fs::symlink("missing-target", to.path().join("photo.png")).unwrap();
+        for moving in [false, true] {
+            assert_eq!(folder.conflict_count(&sources, moving).unwrap(), 1);
+        }
+        let original_folder = Directory::open(from.path().to_owned()).unwrap();
+        assert_eq!(original_folder.conflict_count(&sources, true).unwrap(), 0);
+        assert_eq!(original_folder.conflict_count(&sources, false).unwrap(), 2);
+    }
+
+    #[test]
+    fn destination_created_after_check_is_never_overwritten() {
+        for moving in [false, true] {
+            let from = tempfile::tempdir().unwrap();
+            let to = tempfile::tempdir().unwrap();
+            let item = from.path().join("source.png");
+            fs::write(&item, b"original").unwrap();
+            let sources = [Source::capture(item.clone())];
+            let folder = Directory::open(to.path().to_owned()).unwrap();
+            assert_eq!(folder.conflict_count(&sources, moving).unwrap(), 0);
+            let arrived = to.path().join("source.png");
+            fs::write(&arrived, b"late arrival").unwrap();
+            let error = sources[0]
+                .as_ref()
+                .unwrap()
+                .transfer(&folder, moving, Collision::Skip, &gio::Cancellable::new())
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&arrived).unwrap(), b"late arrival");
+            assert_eq!(fs::read(&item).unwrap(), b"original");
+            assert_eq!(fs::read_dir(to.path()).unwrap().count(), 1);
+        }
+    }
 
     #[test]
     fn transfer_copies_unicode_and_never_clobbers() {

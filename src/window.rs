@@ -63,6 +63,8 @@ mod places;
 mod recent_media;
 #[path = "window/reveal.rs"]
 mod reveal;
+#[path = "window/shortcuts.rs"]
+mod shortcuts;
 #[path = "window/slideshow_interaction.rs"]
 mod slideshow_interaction;
 use open_folder::save_last_open_folder;
@@ -1098,6 +1100,9 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             {
                 return glib::Propagation::Proceed;
             }
+            let Some((key, modifiers)) = shortcuts::translate(key, modifiers) else {
+                return glib::Propagation::Proceed;
+            };
             if weak_window
                 .upgrade()
                 .is_some_and(|window| image_edit::cancel_crop_key(&window, key))
@@ -1345,6 +1350,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             ));
         });
         window.add_action(&open_file);
+        header.pack_end(&shortcuts::install(&window));
         header.pack_start(&favorites::install(
             &window,
             &title,

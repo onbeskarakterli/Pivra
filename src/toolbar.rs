@@ -10,7 +10,7 @@ pub(super) fn slideshow_group(window: &adw::ApplicationWindow) -> gtk::Box {
     group.add_css_class("linked");
     let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
     play.set_widget_name("slideshow-play");
-    play.set_tooltip_text(Some("Start slideshow (F5)"));
+    play.set_tooltip_text(Some("Start slideshow"));
     play.set_action_name(Some("win.slideshow"));
     group.append(&play);
 

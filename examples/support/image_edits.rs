@@ -262,3 +262,120 @@ pub(super) fn run_favorites(app: &adw::Application) {
         "PASS favorite persistence, duplicate protection, empty favorite, same-window open and navigation"
     );
 }
+
+pub(super) fn run_shortcuts(app: &adw::Application) {
+    use adw::prelude::MessageDialogExt;
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("photo.png");
+    std::fs::write(&source, b"controlled photo").unwrap();
+    let config = glib::user_config_dir().join("pivra");
+    std::fs::create_dir_all(&config).unwrap();
+    let saved = config.join("shortcuts.conf");
+    std::fs::write(&saved, b"unknown\tF6\nrotate\tEscape\n").unwrap();
+    let file = input::OpenedFile::from_file(&gio::File::for_path(&source)).unwrap();
+    window::build(app, &Default::default(), Some(file));
+    let owner = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let named = |widget: &gtk::Widget, name: &str| {
+        widgets(widget)
+            .into_iter()
+            .find(|w| w.widget_name() == name)
+            .unwrap()
+    };
+    let picture = named(owner.upcast_ref(), "image-crop-overlay")
+        .parent()
+        .and_downcast::<gtk::Overlay>()
+        .unwrap()
+        .child()
+        .and_downcast::<gtk::Picture>()
+        .unwrap();
+    let size = || {
+        picture
+            .paintable()
+            .map(|p| (p.intrinsic_width(), p.intrinsic_height()))
+    };
+    let prefs = named(owner.upcast_ref(), "keyboard-shortcuts-button")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    let dialog = |name: &str| {
+        wait("shortcut preferences window mapped", || {
+            gtk::Window::list_toplevels()
+                .iter()
+                .any(|w| w.widget_name() == name && w.is_visible())
+        });
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.widget_name() == name && w.is_visible())
+            .and_downcast::<adw::MessageDialog>()
+            .unwrap()
+    };
+    wait("controlled photo ready", || {
+        owner.is_active() && size() == Some((64, 32))
+    });
+    prefs.emit_clicked();
+    let settings = dialog("keyboard-shortcuts-dialog");
+    let edit = named(settings.upcast_ref(), "shortcut-edit-rotate")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    edit.emit_clicked();
+    let capture = dialog("shortcut-capture-dialog");
+    wait("shortcut capture owns input", || capture.is_active());
+    development_features::native_key("s");
+    wait("conflict refusal names the action", || {
+        capture.body().contains("Save Video Frame")
+    });
+    assert!(!capture.is_response_enabled("apply"));
+    development_features::native_key("j");
+    wait("new shortcut can be applied", || {
+        capture.is_response_enabled("apply")
+    });
+    widgets(capture.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|button| button.label().as_deref() == Some("Apply"))
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(
+        std::fs::read_to_string(saved.clone()).unwrap().trim(),
+        "rotate\tj"
+    );
+    settings.close();
+    wait("viewer receives input again", || owner.is_active());
+    development_features::native_key("r");
+    development_features::native_key("j");
+    wait("new shortcut replaces the old dispatch", || {
+        size() == Some((32, 64))
+    });
+    let header = named(owner.upcast_ref(), "pivra-header")
+        .downcast::<adw::HeaderBar>()
+        .unwrap();
+    let entry = gtk::Entry::new();
+    header.pack_start(&entry);
+    wait("entry mapped", || entry.is_mapped());
+    assert!(entry.grab_focus());
+    development_features::native_key("j");
+    wait("native text editing keeps reassigned key", || {
+        entry.text() == "j"
+    });
+    assert_eq!(size(), Some((32, 64)));
+    header.remove(&entry);
+    prefs.emit_clicked();
+    let settings = dialog("keyboard-shortcuts-dialog");
+    named(settings.upcast_ref(), "shortcut-reset-all")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settings.close();
+    wait("viewer receives default input", || owner.is_active());
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), "");
+    picture.set_focusable(true);
+    assert!(picture.grab_focus());
+    development_features::native_key("r");
+    wait("default shortcut restored", || size() == Some((64, 32)));
+    owner.close();
+    eprintln!(
+        "PASS editable shortcuts, named conflict, saved overrides, native text isolation and reset"
+    );
+}

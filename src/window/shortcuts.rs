@@ -1,0 +1,342 @@
+//! Editable window shortcuts. Dispatch still runs through the existing handlers.
+
+use super::places;
+use adw::prelude::*;
+use gtk::{gdk, glib};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+const SETTINGS: &str = "shortcuts.conf";
+// Window-dispatched commands whose default key has one owner.
+const COMMANDS: [(&str, &str, &str); 13] = [
+    ("info", "Media Info", "i"),
+    ("frame", "Save Video Frame", "s"),
+    ("rotate", "Rotate Clockwise", "r"),
+    ("rotate-back", "Rotate Counterclockwise", "<Shift>r"),
+    ("segment-start", "Set Loop Start", "a"),
+    ("segment-end", "Set Loop End", "b"),
+    ("rename", "Rename", "F2"),
+    ("trash", "Move to Trash", "Delete"),
+    ("undo", "Undo", "<Control>z"),
+    ("slideshow", "Start Slideshow", "F5"),
+    ("fit", "Fit Image", "F6"),
+    ("fill", "Fill Image", "F7"),
+    ("actual", "Actual Size", "F8"),
+];
+const PROTECTED: &[(&str, &str)] = &[
+    ("Open File", "<Control>o"),
+    ("Copy Files", "<Control>c"),
+    ("Compare Images", "<Control><Shift>c"),
+    ("Select All", "<Control>a"),
+    ("Fullscreen", "f"),
+    ("Fullscreen", "<Shift>f"),
+    ("Fullscreen", "F11"),
+    ("Thumbnail Strip", "t"),
+    ("Thumbnail Strip", "<Shift>t"),
+    ("Scroll Zoom", "z"),
+    ("Scroll Zoom", "<Shift>z"),
+    ("Previous Media", "Left"),
+    ("Next Media", "Right"),
+    ("Seek Backward", "<Control>Left"),
+    ("Seek Forward", "<Control>Right"),
+    ("Pause or Resume", "space"),
+    ("Mute Video", "m"),
+    ("Mute Video", "<Shift>m"),
+    ("Previous Frame", "comma"),
+    ("Next Frame", "period"),
+    ("Dismiss or Close", "Escape"),
+    ("Keyboard Focus", "Tab"),
+    ("Keyboard Focus", "<Shift>Tab"),
+    ("Keyboard Focus", "ISO_Left_Tab"),
+    ("Activate Control", "Return"),
+    ("Activate Control", "KP_Enter"),
+    ("Close Window", "<Alt>F4"),
+    ("Text Editing", "<Control>x"),
+    ("Text Editing", "<Control>v"),
+    ("Text Editing", "<Control>y"),
+    ("Text Editing", "<Control><Shift>z"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Chord(gdk::Key, gdk::ModifierType);
+
+impl Chord {
+    fn new(key: gdk::Key, state: gdk::ModifierType) -> Self {
+        Self(
+            key.to_lower(),
+            state
+                & (gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SUPER_MASK
+                    | gdk::ModifierType::META_MASK
+                    | gdk::ModifierType::HYPER_MASK),
+        )
+    }
+    fn parse(text: &str) -> Option<Self> {
+        let (key, modifiers) = gtk::accelerator_parse(text)?;
+        Some(Self::new(key, modifiers))
+    }
+    fn label(self) -> glib::GString {
+        gtk::accelerator_get_label(self.0, self.1)
+    }
+}
+
+fn legacy_alias(index: usize, default: Chord, pressed: Chord) -> bool {
+    matches!(
+        COMMANDS[index].0,
+        "info" | "trash" | "rename" | "slideshow" | "fit" | "fill" | "actual"
+    ) && pressed.0 == default.0
+        && pressed.1 == gdk::ModifierType::SHIFT_MASK
+}
+
+struct Bindings {
+    defaults: [Chord; COMMANDS.len()],
+    current: [Chord; COMMANDS.len()],
+}
+
+impl Bindings {
+    fn new(text: &str) -> Self {
+        let defaults =
+            COMMANDS.map(|(_, _, text)| Chord::parse(text).expect("default accelerator"));
+        let mut this = Self {
+            defaults,
+            current: defaults,
+        };
+        for (name, key) in text.lines().filter_map(|line| line.split_once('\t')) {
+            if let Some(index) = COMMANDS.iter().position(|entry| entry.0 == name)
+                && let Some(chord) = Chord::parse(key)
+                && this.validate(index, chord).is_ok()
+            {
+                this.current[index] = chord;
+            }
+        }
+        this
+    }
+
+    fn validate(&self, index: usize, chord: Chord) -> Result<(), &'static str> {
+        if let Some((name, _)) = PROTECTED
+            .iter()
+            .find(|(_, text)| Chord::parse(text) == Some(chord))
+        {
+            return Err(name);
+        }
+        if let Some(other) = self.current.iter().enumerate().find_map(|(other, bound)| {
+            let conflict = bound == &chord
+                || *bound == self.defaults[other] && legacy_alias(other, *bound, chord);
+            (other != index && conflict).then_some(other)
+        }) {
+            return Err(COMMANDS[other].1);
+        }
+        if chord != self.defaults[index] && !gtk::accelerator_valid(chord.0, chord.1) {
+            return Err("Choose a valid key combination");
+        }
+        Ok(())
+    }
+
+    fn save(&self) {
+        let text: String = self
+            .current
+            .iter()
+            .zip(self.defaults)
+            .zip(COMMANDS)
+            .filter(|((key, default), _)| **key != *default)
+            .map(|((key, _), (id, _, _))| {
+                format!("{id}\t{}\n", gtk::accelerator_name(key.0, key.1))
+            })
+            .collect();
+        places::save(SETTINGS, &text);
+    }
+
+    fn translate(&self, pressed: Chord) -> Option<Option<Chord>> {
+        if let Some(index) = self.current.iter().enumerate().find_map(|(index, key)| {
+            (key == &pressed && *key != self.defaults[index]).then_some(index)
+        }) {
+            return Some(Some(self.defaults[index]));
+        }
+        for (index, default) in self.defaults.iter().enumerate() {
+            if self.current[index] != *default
+                && (pressed == *default || legacy_alias(index, *default, pressed))
+            {
+                return None;
+            }
+        }
+        Some(None)
+    }
+}
+
+thread_local! {
+    static BINDINGS: RefCell<Bindings> =
+        RefCell::new(Bindings::new(&places::read(SETTINGS, 16 * 1024).unwrap_or_default()));
+}
+
+pub(super) fn translate(
+    key: gdk::Key,
+    state: gdk::ModifierType,
+) -> Option<(gdk::Key, gdk::ModifierType)> {
+    BINDINGS.with(|bindings| {
+        bindings
+            .borrow()
+            .translate(Chord::new(key, state))
+            .map(|translated| translated.map_or((key, state), |chord| (chord.0, chord.1)))
+    })
+}
+
+pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Button {
+    let button = gtk::Button::from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic");
+    button.set_tooltip_text(Some("Keyboard Shortcuts"));
+    button.set_widget_name("keyboard-shortcuts-button");
+    let owner = window.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(window) = owner.upgrade() {
+            show(&window);
+        }
+    });
+    button
+}
+
+type Rows = Rc<RefCell<Vec<glib::WeakRef<adw::ActionRow>>>>;
+
+fn refresh(rows: &Rows) {
+    BINDINGS.with(|bindings| {
+        let bindings = bindings.borrow();
+        for (index, row) in rows.borrow().iter().enumerate() {
+            if let Some(row) = row.upgrade() {
+                row.set_subtitle(&format!(
+                    "Current {} · Default {}",
+                    bindings.current[index].label(),
+                    bindings.defaults[index].label()
+                ));
+            }
+        }
+    });
+}
+
+fn show(window: &adw::ApplicationWindow) {
+    let dialog = adw::MessageDialog::new(Some(window), Some("Keyboard Shortcuts"), None);
+    dialog.set_widget_name("keyboard-shortcuts-dialog");
+    dialog.set_destroy_with_parent(true);
+    dialog.add_responses(&[("close", "Close")]);
+    dialog.set_close_response("close");
+    let rows: Rows = Rc::default();
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    for (index, (id, title, _)) in COMMANDS.iter().enumerate() {
+        let row = adw::ActionRow::new();
+        row.set_title(title);
+        let edit = gtk::Button::with_label("Reassign");
+        edit.set_widget_name(&format!("shortcut-edit-{id}"));
+        let reset = gtk::Button::with_label("Restore Default");
+        reset.set_widget_name(&format!("shortcut-reset-{id}"));
+        edit.set_valign(gtk::Align::Center);
+        reset.set_valign(gtk::Align::Center);
+        row.add_suffix(&edit);
+        row.add_suffix(&reset);
+        rows.borrow_mut().push(row.downgrade());
+        let parent = dialog.downgrade();
+        let all_rows = rows.clone();
+        edit.connect_clicked(move |_| {
+            if let Some(dialog) = parent.upgrade() {
+                capture(&dialog, index, all_rows.clone());
+            }
+        });
+        let all_rows = rows.clone();
+        let target = row.downgrade();
+        reset.connect_clicked(move |_| {
+            let result = BINDINGS.with(|bindings| {
+                let mut bindings = bindings.borrow_mut();
+                let key = bindings.defaults[index];
+                bindings.validate(index, key)?;
+                bindings.current[index] = key;
+                bindings.save();
+                Ok::<_, &str>(())
+            });
+            if let Err(conflict) = result {
+                if let Some(row) = target.upgrade() {
+                    row.set_subtitle(&format!("Default shortcut is in use by {conflict}"));
+                }
+            } else {
+                refresh(&all_rows);
+            }
+        });
+        list.append(&row);
+    }
+    refresh(&rows);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(360)
+        .max_content_width(560)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .child(&list)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.append(&scroll);
+    let reset = gtk::Button::with_label("Reset All Defaults");
+    reset.set_widget_name("shortcut-reset-all");
+    reset.connect_clicked(move |_| {
+        BINDINGS.with(|bindings| {
+            let mut bindings = bindings.borrow_mut();
+            bindings.current = bindings.defaults;
+            bindings.save();
+        });
+        refresh(&rows);
+    });
+    content.append(&reset);
+    dialog.set_extra_child(Some(&content));
+    dialog.present();
+}
+
+fn capture(parent: &adw::MessageDialog, index: usize, rows: Rows) {
+    let dialog = adw::MessageDialog::new(
+        Some(parent),
+        Some(COMMANDS[index].1),
+        Some("Press the new shortcut"),
+    );
+    dialog.set_widget_name("shortcut-capture-dialog");
+    dialog.set_destroy_with_parent(true);
+    dialog.add_responses(&[("cancel", "Cancel"), ("apply", "Apply")]);
+    dialog.set_close_response("cancel");
+    dialog.set_response_enabled("apply", false);
+    dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+    let key = Rc::new(Cell::new(None));
+    let controller = gtk::EventControllerKey::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let owner = dialog.downgrade();
+    let selected = key.clone();
+    controller.connect_key_pressed(move |_, pressed, _, modifiers| {
+        if matches!(pressed, gdk::Key::Escape | gdk::Key::Tab | gdk::Key::ISO_Left_Tab | gdk::Key::Return | gdk::Key::KP_Enter) {
+            return glib::Propagation::Proceed;
+        }
+        let Some(dialog) = owner.upgrade() else { return glib::Propagation::Stop };
+        let chord = Chord::new(pressed, modifiers);
+        let result = BINDINGS.with(|bindings| bindings.borrow().validate(index, chord));
+        selected.set(result.is_ok().then_some(chord));
+        dialog.set_response_enabled("apply", result.is_ok());
+        match result {
+            Ok(()) => dialog.set_body(&format!("New shortcut · {}", chord.label())),
+            Err("Choose a valid key combination") => dialog.set_body("Choose a valid key combination"),
+            Err(owner) => dialog.set_body(&format!("Already assigned to {owner}. Choose another shortcut or reassign that action first.")),
+        }
+        glib::Propagation::Stop
+    });
+    dialog.add_controller(controller);
+    dialog.connect_response(None, move |_, response| {
+        if response == "apply"
+            && let Some(chord) = key.get()
+        {
+            BINDINGS.with(|bindings| {
+                let mut bindings = bindings.borrow_mut();
+                if bindings.validate(index, chord).is_ok() {
+                    bindings.current[index] = chord;
+                    bindings.save();
+                }
+            });
+            refresh(&rows);
+        }
+    });
+    dialog.present();
+}

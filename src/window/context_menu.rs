@@ -2,7 +2,7 @@
 use super::{FileContext, clipboard, slideshow, video_frame_export};
 use crate::image_view::{ImageView, video_speed};
 use adw::prelude::*;
-use gtk::{gdk, gio};
+use gtk::{gdk, gio, glib};
 use pivra::media::MediaKind;
 use std::{cell::RefCell, path::Path, rc::Rc};
 
@@ -95,12 +95,28 @@ fn populate(
             "video-speed",
             video_speed::OPTIONS,
         );
-        if window
-            .lookup_action(video_frame_export::ACTION)
-            .is_some_and(|action| action.is_enabled())
-        {
-            add("Save Video Frame...", video_frame_export::ACTION);
-        }
+        let export = rows::action(
+            window,
+            menus,
+            "Save Video Frame...",
+            video_frame_export::ACTION,
+            None,
+            true,
+        );
+        let action = window.lookup_action(video_frame_export::ACTION).unwrap();
+        action
+            .bind_property("state", &export, "tooltip-text")
+            .transform_to(|_, state: glib::Variant| {
+                Some(
+                    state
+                        .str()
+                        .filter(|reason| !reason.is_empty())
+                        .map(str::to_owned),
+                )
+            })
+            .sync_create()
+            .build();
+        content.append(&export);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
     add("Zoom", "context-zoom");

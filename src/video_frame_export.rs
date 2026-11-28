@@ -17,6 +17,7 @@ use std::{
 };
 
 pub(super) const ACTION: &str = "save-video-frame";
+const NO_VIDEO: &str = "No video stream is available";
 const MAX_EDGE: i32 = 8192;
 const MAX_PIXELS: i64 = 8192 * 4320;
 static EXPORTING: AtomicBool = AtomicBool::new(false);
@@ -31,28 +32,60 @@ struct Export {
 }
 
 impl Export {
-    fn ready(&self) -> bool {
-        self.picture
+    fn unavailable(&self, media: Option<&gtk::MediaFile>) -> Option<&'static str> {
+        let Some(media) = media else {
+            return Some(NO_VIDEO);
+        };
+        if !supported_backend(media.type_().name()) {
+            return Some("The current video backend does not support frame export");
+        }
+        if !self
+            .picture
             .upgrade()
             .is_some_and(|picture| picture.is_mapped())
-            && self
-                .window
-                .upgrade()
-                .is_some_and(|window| window.renderer().is_some())
-            && self.stream.borrow().as_ref().is_some_and(|(media, _)| {
-                matches!(
-                    media.type_().name(),
-                    "GtkGstMediaFile" | "PivraGpuMediaFile"
-                ) && media.is_prepared()
-                    && media.has_video()
-                    && media.error().is_none()
-                    && supported_size(media.intrinsic_width(), media.intrinsic_height())
-            })
+        {
+            return Some("The video is not visible");
+        }
+        if !self
+            .window
+            .upgrade()
+            .is_some_and(|window| window.renderer().is_some())
+        {
+            return Some("The video renderer is unavailable");
+        }
+        if media.error().is_some() {
+            return Some("The video stream reported an error");
+        }
+        let (width, height) = (media.intrinsic_width(), media.intrinsic_height());
+        if !media.is_prepared() || !media.has_video() || width <= 0 || height <= 0 {
+            return Some("Waiting for a video frame");
+        }
+        if !supported_size(width, height) {
+            return Some("The video frame exceeds the export size limit");
+        }
+        None
     }
 
     fn refresh(&self) {
-        self.action
-            .set_enabled(self.pending.borrow().is_none() && self.ready());
+        let stream = self.stream.borrow();
+        let media = stream.as_ref().map(|(media, _)| media);
+        let reason = if self.pending.borrow().is_some() {
+            Some("A frame export is already in progress")
+        } else {
+            self.unavailable(media)
+        };
+        let state = reason.unwrap_or_default().to_variant();
+        if self.action.state().as_ref() != Some(&state) {
+            if std::env::var_os("PIVRA_TRACE_VIDEO").is_some() {
+                let backend = media.map_or("none", |media| media.type_().name());
+                eprintln!(
+                    "PIVRA_VIDEO_FRAME_EXPORT backend={backend} status={}",
+                    reason.unwrap_or("ready")
+                );
+            }
+            self.action.set_state(&state);
+        }
+        self.action.set_enabled(reason.is_none());
     }
 
     fn bind(self: &Rc<Self>, media: Option<gtk::MediaFile>) {
@@ -110,7 +143,7 @@ pub(super) fn install(
     selected_video: impl Fn() -> Option<PathBuf> + 'static,
     notify: impl Fn(&str) + 'static,
 ) {
-    let action = gio::SimpleAction::new(ACTION, None);
+    let action = gio::SimpleAction::new_stateful(ACTION, None, &NO_VIDEO.to_variant());
     action.set_enabled(false);
     let export = Rc::new(Export {
         action: action.clone(),
@@ -159,7 +192,7 @@ pub(super) fn install(
         let Some(window) = export.window.upgrade().filter(|w| w.is_visible()) else {
             return;
         };
-        if !export.ready() || export.pending.borrow().is_some() {
+        if !export.action.is_enabled() {
             return;
         }
         if EXPORTING.swap(true, Ordering::AcqRel) {
@@ -312,6 +345,15 @@ fn suggested_name(source: &Path, timestamp: i64) -> String {
         ms / 60_000 % 60,
         ms / 1000 % 60,
         ms % 1000
+    )
+}
+
+fn supported_backend(name: &str) -> bool {
+    // GTK uses a distinct GType for its built-in GStreamer backend. Both GTK
+    // variants provide the same live paintable used by the custom GPU adapter.
+    matches!(
+        name,
+        "GtkGstMediaFile" | "GtkGstMediaFileBuiltin" | "PivraGpuMediaFile"
     )
 }
 
@@ -516,6 +558,18 @@ mod tests {
             height: 96,
             stride: 192 * 3,
         }
+    }
+
+    #[test]
+    fn accepts_builtin_and_module_gstreamer_frame_sources() {
+        for name in [
+            "GtkGstMediaFileBuiltin",
+            "GtkGstMediaFile",
+            "PivraGpuMediaFile",
+        ] {
+            assert!(supported_backend(name), "{name}");
+        }
+        assert!(!supported_backend("GtkNoMediaFile"));
     }
 
     #[test]

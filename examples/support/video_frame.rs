@@ -165,8 +165,8 @@ pub(super) fn run_export(app: &adw::Application) {
     wait("fullscreen reached", || {
         window.is_fullscreen() && window.is_active()
     });
-    let context = || {
-        let gesture = video
+    let context_row = |surface: &gtk::Widget| {
+        let gesture = surface
             .observe_controllers()
             .iter::<glib::Object>()
             .filter_map(Result::ok)
@@ -174,10 +174,15 @@ pub(super) fn run_export(app: &adw::Application) {
             .find(|gesture| gesture.button() == 3)
             .unwrap();
         gesture.emit_by_name::<()>("pressed", &[&1i32, &30f64, &30f64]);
-        let row = named(&video, "context-action-save-video-frame")
+        let row = named(surface, "context-action-save-video-frame")
             .downcast::<gtk::Button>()
             .unwrap();
         assert_eq!(row.action_name().as_deref(), Some("win.save-video-frame"));
+        row
+    };
+    let context = || {
+        let row = context_row(&video);
+        assert!(row.is_sensitive() && row.tooltip_text().is_none());
         row.emit_clicked();
         wait_chooser()
     };
@@ -236,6 +241,18 @@ pub(super) fn run_export(app: &adw::Application) {
         })
     });
     assert!(!action.is_enabled() && chooser().is_none());
+    wait("viewport focused after unavailable video", || {
+        window.is_active()
+    });
+    let viewport = video.parent().and_downcast::<gtk::Overlay>().unwrap();
+    let disabled = context_row(&viewport.child().unwrap());
+    assert!(disabled.is_mapped() && !disabled.is_sensitive());
+    assert!(
+        disabled
+            .tooltip_text()
+            .is_some_and(|reason| !reason.is_empty())
+    );
+    key("Escape");
     development_features::open_uri(&window, &photo);
     assert!(!action.is_enabled());
     window.close();

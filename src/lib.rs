@@ -32,3 +32,6 @@ pub mod media_information;
 pub mod media_sort;
 pub mod rename;
 pub mod slideshow;
+
+#[path = "image_edit/transform.rs"]
+pub mod image_edit;

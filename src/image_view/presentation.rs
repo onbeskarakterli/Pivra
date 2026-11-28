@@ -65,7 +65,12 @@ pub(in super::super) fn present_filtered(
     filter: Rc<Cell<Resampling>>,
 ) {
     let mode = ViewMode::from_id(id).unwrap_or(ViewMode::Actual);
-    if id != "manual" && filter.get() == Resampling::Smooth && mode != ViewMode::Actual {
+    let edit = texture.map(|texture| actual_paintable::displayed_edit(picture, texture));
+    if edit.unwrap_or_default() == Default::default()
+        && id != "manual"
+        && filter.get() == Resampling::Smooth
+        && mode != ViewMode::Actual
+    {
         present(picture, texture, mode);
         return;
     }

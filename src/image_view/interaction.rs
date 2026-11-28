@@ -301,7 +301,7 @@ pub(in super::super) fn install_interaction(
             .and_then(|v| v.str().and_then(ViewMode::from_id))
             .unwrap_or(ViewMode::Actual);
         let changed = state.borrow_mut().zoom(
-            (texture.width() as f64, texture.height() as f64),
+            super::actual_paintable::displayed_size(&picture, texture),
             (picture.width() as f64, picture.height() as f64),
             mode,
             pointer.get(),
@@ -372,7 +372,7 @@ pub(in super::super) fn install_interaction(
             .and_then(|v| v.str().and_then(ViewMode::from_id))
             .unwrap_or(ViewMode::Actual);
         let changed = state.borrow_mut().pan(
-            (texture.width() as f64, texture.height() as f64),
+            super::actual_paintable::displayed_size(&picture, texture),
             (picture.width() as f64, picture.height() as f64),
             mode,
             (x - previous.0, y - previous.1),

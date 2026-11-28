@@ -1,4 +1,4 @@
-//! Per-window presentation and cancellation. Glycin alone applies orientation.
+//! Per-window presentation and cancellation. Glycin normalizes EXIF orientation.
 
 #[path = "actual_paintable.rs"]
 pub(super) mod actual_paintable;
@@ -600,6 +600,58 @@ impl ImageView {
             return None;
         }
         self.ready_texture(path)
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
+    pub(super) fn can_edit_image(&self) -> bool {
+        self.phase.get() == Phase::FullReady
+            && self.picture.is_mapped()
+            && self.video_stream.borrow().is_none()
+            && self.texture.borrow().is_some()
+            && self.requested.borrow().as_ref().is_some_and(|path| {
+                !animated_source(path)
+                    && path
+                        .extension()
+                        .is_none_or(|extension| !extension.eq_ignore_ascii_case("dng"))
+            })
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
+    pub(super) fn edit_image(&self, op: pivra::image_edit::Operation) {
+        if !self.can_edit_image() {
+            return;
+        }
+        let source = self.texture.borrow();
+        let Some(texture) = source.as_ref() else {
+            return;
+        };
+        let state = self.mode_action.state();
+        let id = state
+            .as_ref()
+            .and_then(|value| value.str())
+            .unwrap_or("fit");
+        let mode = ViewMode::from_id(id).unwrap_or(ViewMode::Actual);
+        let edit = actual_paintable::displayed_edit(&self.picture, texture).apply(op);
+        let (w, h) = edit.size((texture.width(), texture.height()));
+        self.transform.borrow_mut().reframe(
+            actual_paintable::displayed_size(&self.picture, texture),
+            (f64::from(w), f64::from(h)),
+            (
+                f64::from(self.picture.width()),
+                f64::from(self.picture.height()),
+            ),
+            |center| op.map_center(center),
+        );
+        let paintable = actual_paintable::ActualPaintable::transformed(
+            texture,
+            self.transform.clone(),
+            mode,
+            self.filter.clone(),
+        );
+        paintable.set_edit(edit);
+        self.picture.set_overflow(gtk::Overflow::Hidden);
+        self.picture.set_content_fit(gtk::ContentFit::Fill);
+        self.picture.set_paintable(Some(&paintable));
     }
 
     #[allow(dead_code)] // Some standalone view probes never display a non-image selection.
@@ -1216,6 +1268,12 @@ impl ImageView {
                         // old pixels stay in Picture until the new paintable is set.
                         transform.borrow_mut().reset();
                         texture.replace(Some(decoded.clone()));
+                        if let Some(old) = picture
+                            .paintable()
+                            .and_downcast::<actual_paintable::ActualPaintable>()
+                        {
+                            old.set_edit(Default::default());
+                        }
                         mode_action.set_state(&mode.id().to_variant());
                         present_filtered(
                             &picture,

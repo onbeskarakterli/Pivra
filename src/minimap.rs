@@ -315,7 +315,7 @@ impl Map {
             .and_then(|v| v.str().and_then(ViewMode::from_id))
             .unwrap_or(ViewMode::Actual);
         let viewport = (picture.width() as f64, picture.height() as f64);
-        let image = (texture.width() as f64, texture.height() as f64);
+        let image = super::actual_paintable::displayed_size(&picture, &texture);
         let region = self
             .transform
             .borrow_mut()
@@ -329,11 +329,25 @@ impl Map {
             self.hide();
             return;
         }
-        let changed = self.region.replace(Some(region)) != Some(region);
-        self.size.set((texture.width(), texture.height()));
-        let paintable = texture.upcast_ref::<gdk::Paintable>();
-        if self.mini.paintable().as_ref() != Some(paintable) {
-            self.mini.set_paintable(Some(paintable));
+        let size = (image.0 as i32, image.1 as i32);
+        let changed = self.region.replace(Some(region)) != Some(region) || self.size.get() != size;
+        self.size.set(size);
+        let edit = super::actual_paintable::displayed_edit(&picture, &texture);
+        if edit == Default::default() {
+            let paintable = texture.upcast_ref::<gdk::Paintable>();
+            if self.mini.paintable().as_ref() != Some(paintable) {
+                self.mini.set_paintable(Some(paintable));
+            }
+        } else if !self
+            .mini
+            .paintable()
+            .and_downcast::<super::actual_paintable::ActualPaintable>()
+            .is_some_and(|old| old.has_texture(&texture) && old.edit() == edit)
+        {
+            self.mini
+                .set_paintable(Some(&super::actual_paintable::ActualPaintable::preview(
+                    &texture, edit,
+                )));
         }
         if !self.root.is_visible() {
             self.root.set_visible(true);
@@ -352,7 +366,7 @@ impl Map {
         let Some(texture) = self.texture.borrow().clone() else {
             return;
         };
-        let image = (texture.width() as f64, texture.height() as f64);
+        let image = super::actual_paintable::displayed_size(&picture, &texture);
         let viewport = (picture.width() as f64, picture.height() as f64);
         let Some(map) = ViewMode::Fit.geometry(
             image,

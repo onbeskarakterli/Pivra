@@ -44,6 +44,8 @@ mod context_menu;
 mod empty_state;
 #[path = "window/folder_watch.rs"]
 mod folder_watch;
+#[path = "window/image_edit.rs"]
+mod image_edit;
 #[path = "window/media_sort_action.rs"]
 mod media_sort_action;
 use folder_watch::{FolderWatch, watch};
@@ -1076,6 +1078,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             current_toast.clone(),
         );
         clipboard::install(&window, context.clone(), &view, &undo);
+        image_edit::install(&window, &view);
         media_sort_action::install(&window, &title, context.clone(), &view);
         batch_operations::install_transfers(&window, context.clone(), &view, &undo);
         compare_view::install(&window, &pages, &view, undo.clone());
@@ -1169,6 +1172,12 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                     }
                     return glib::Propagation::Stop;
                 }
+            }
+            if weak_window
+                .upgrade()
+                .is_some_and(|window| image_edit::handle_key(&window, &video_keys, key, modifiers))
+            {
+                return glib::Propagation::Stop;
             }
             if !modifiers.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)
                 && video_keys.video_key(key, modifiers.contains(gdk::ModifierType::CONTROL_MASK))

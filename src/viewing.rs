@@ -229,6 +229,35 @@ impl Transform {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+    pub fn reframe(
+        &mut self,
+        image: (f64, f64),
+        next_image: (f64, f64),
+        viewport: (f64, f64),
+        map_center: impl FnOnce((f64, f64)) -> (f64, f64),
+    ) {
+        if self.manual.is_none() {
+            return;
+        }
+        let Some(old) = self.geometry(image, viewport, ViewMode::Actual) else {
+            return;
+        };
+        let center = map_center((
+            ((viewport.0 / 2. - old.x) / old.width).clamp(0., 1.),
+            ((viewport.1 / 2. - old.y) / old.height).clamp(0., 1.),
+        ));
+        let scale = old.width / image.0;
+        let (width, height) = (next_image.0 * scale, next_image.1 * scale);
+        let mut next = Geometry {
+            x: viewport.0 / 2. - center.0 * width,
+            y: viewport.1 / 2. - center.1 * height,
+            width,
+            height,
+        };
+        Self::constrain(&mut next, viewport);
+        self.manual = Some(next);
+        self.generation = self.generation.wrapping_add(1);
+    }
     pub fn geometry(
         &mut self,
         image: (f64, f64),

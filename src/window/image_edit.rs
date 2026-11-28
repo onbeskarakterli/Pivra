@@ -1,0 +1,67 @@
+//! Window actions for non-destructive still-image edits.
+
+use super::ImageView;
+use adw::prelude::*;
+use gtk::{gdk, gio};
+use pivra::image_edit::Operation;
+
+pub(super) const TRANSFORM: &str = "transform-image";
+pub(super) const OPTIONS: [(&str, &str); 5] = [
+    ("clockwise", "Rotate Clockwise"),
+    ("counterclockwise", "Rotate Counterclockwise"),
+    ("horizontal", "Flip Horizontally"),
+    ("vertical", "Flip Vertically"),
+    ("reset", "Reset Transformations"),
+];
+
+pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
+    let action = gio::SimpleAction::new(TRANSFORM, Some(gtk::glib::VariantTy::STRING));
+    let weak = window.downgrade();
+    let view = view.clone();
+    action.connect_activate(move |_, target| {
+        if weak
+            .upgrade()
+            .is_none_or(|window| super::slideshow::active(&window))
+        {
+            return;
+        }
+        let op = match target.and_then(|value| value.str()) {
+            Some("clockwise") => Operation::Clockwise,
+            Some("counterclockwise") => Operation::Counterclockwise,
+            Some("horizontal") => Operation::Horizontal,
+            Some("vertical") => Operation::Vertical,
+            Some("reset") => Operation::Reset,
+            _ => return,
+        };
+        view.edit_image(op);
+    });
+    window.add_action(&action);
+}
+
+pub(super) fn handle_key(
+    window: &adw::ApplicationWindow,
+    view: &ImageView,
+    key: gdk::Key,
+    modifiers: gdk::ModifierType,
+) -> bool {
+    let relevant = modifiers
+        & (gdk::ModifierType::SHIFT_MASK
+            | gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK
+            | gdk::ModifierType::META_MASK
+            | gdk::ModifierType::HYPER_MASK);
+    if key.to_lower() != gdk::Key::r
+        || (!relevant.is_empty() && relevant != gdk::ModifierType::SHIFT_MASK)
+        || !view.can_edit_image()
+    {
+        return false;
+    }
+    let direction = if relevant.is_empty() {
+        "clockwise"
+    } else {
+        "counterclockwise"
+    };
+    gio::prelude::ActionGroupExt::activate_action(window, TRANSFORM, Some(&direction.to_variant()));
+    true
+}

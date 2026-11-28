@@ -1,5 +1,5 @@
 //! Native viewport menu; existing window actions remain the operation owners.
-use super::{FileContext, clipboard, slideshow, video_frame_export};
+use super::{FileContext, clipboard, image_edit, slideshow, video_frame_export};
 use crate::image_view::{ImageView, video_speed};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -34,6 +34,7 @@ fn populate(
     window: &adw::ApplicationWindow,
     video: bool,
     marked: usize,
+    editable_image: bool,
 ) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let add =
@@ -118,6 +119,20 @@ fn populate(
             .build();
         content.append(&export);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    }
+    if editable_image && !video && !slideshow::active(window) {
+        append_cascade(&content, menus, "Edit Image", "edit-image", |choices| {
+            for (id, label) in image_edit::OPTIONS {
+                choices.append(&rows::action(
+                    window,
+                    menus,
+                    label,
+                    image_edit::TRANSFORM,
+                    Some(id),
+                    false,
+                ));
+            }
+        });
     }
     add("Zoom", "context-zoom");
     add_submenu(
@@ -379,7 +394,9 @@ pub(super) fn install(
                 clipboard::update_image_action(&window, &view, &path);
                 view.marked_thumbnails().len()
             });
-            populate(&menu, &menus, &window, video, marked);
+            let editable_image =
+                !video && player.upgrade().is_some_and(|view| view.can_edit_image());
+            populate(&menu, &menus, &window, video, marked, editable_image);
             menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             gesture.set_state(gtk::EventSequenceState::Claimed);
             menu.popup();

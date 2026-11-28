@@ -270,7 +270,7 @@ pub(super) fn install_transfers(
                     let location = path.to_string_lossy().into_owned();
                     let job = gio::spawn_blocking(move || {
                         let to = transfer::Directory::open(path)?;
-                        let conflicts = to.conflict_count(&sources, moving)?;
+                        let conflicts = to.inspect_conflicts(&sources, moving)?;
                         Ok::<_, io::Error>((to, sources, conflicts))
                     });
                     let Ok(Ok((to, sources, conflicts))) = job.await else {
@@ -287,34 +287,60 @@ pub(super) fn install_transfers(
                         permit,
                         history,
                     };
-                    if conflicts == 0 {
-                        pending.start(&window, None);
+                    if conflicts.count == 0 {
+                        pending.start(&window, None, conflicts);
                         return;
                     }
-                    let message = if conflicts == 1 {
+                    let message = if conflicts.count == 1 {
                         "1 filename already exists".into()
                     } else {
-                        format!("{conflicts} filenames already exist")
+                        format!("{} filenames already exist", conflicts.count)
                     };
-                    let confirm = gtk::AlertDialog::builder()
-                        .message(message)
-                        .detail(location)
-                        .buttons(["Cancel", "Skip Existing", "Keep Both"])
-                        .cancel_button(0)
-                        .default_button(0)
-                        .modal(true)
-                        .build();
+                    let replaceable = conflicts.replaceable_count();
+                    let detail = if replaceable == 0 {
+                        "None of the existing entries can be overwritten safely.".into()
+                    } else {
+                        let undo = if moving {
+                            "Moves that replace a destination cannot be undone."
+                        } else {
+                            "Undo cannot restore the replaced destination files."
+                        };
+                        format!("Overwrite replaces up to {replaceable} existing destination files. {undo}")
+                    };
+                    let confirm = adw::MessageDialog::new(
+                        Some(&window),
+                        Some(&message),
+                        Some(&format!("{location}\n\n{detail}")),
+                    );
+                    confirm.add_responses(&[
+                        ("cancel", "Cancel"),
+                        ("skip", "Skip Existing"),
+                        ("keep-both", "Keep Both"),
+                        ("overwrite", "Overwrite"),
+                    ]);
+                    confirm.set_response_appearance("overwrite", adw::ResponseAppearance::Destructive);
+                    confirm.set_response_enabled("overwrite", replaceable > 0);
+                    confirm.set_modal(true);
+                    confirm.set_destroy_with_parent(true);
+                    confirm.set_close_response("cancel");
+                    confirm.set_default_response(Some("cancel"));
                     let weak = window.downgrade();
-                    confirm.choose(Some(&window), gio::Cancellable::NONE, move |answer| {
+                    let selected = RefCell::new(Some((pending, conflicts)));
+                    confirm.connect_response(None, move |_, answer| {
+                        let Some((pending, conflicts)) = selected.borrow_mut().take() else {
+                            return;
+                        };
                         let collision = match answer {
-                            Ok(1) => transfer::Collision::Skip,
-                            Ok(2) => transfer::Collision::KeepBoth,
+                            "skip" => TransferChoice::Skip,
+                            "keep-both" => TransferChoice::KeepBoth,
+                            "overwrite" if conflicts.replaceable_count() > 0 => TransferChoice::Overwrite,
                             _ => return,
                         };
                         if let Some(window) = weak.upgrade().filter(|window| window.is_visible()) {
-                            pending.start(&window, Some(collision));
+                            pending.start(&window, Some(collision), conflicts);
                         }
                     });
+                    confirm.present();
                 });
             });
         });
@@ -330,8 +356,20 @@ struct PendingTransfer {
     history: Rc<Undo>,
 }
 
+#[derive(Clone, Copy)]
+enum TransferChoice {
+    Skip,
+    KeepBoth,
+    Overwrite,
+}
+
 impl PendingTransfer {
-    fn start(self, window: &adw::ApplicationWindow, collision: Option<transfer::Collision>) {
+    fn start(
+        self,
+        window: &adw::ApplicationWindow,
+        choice: Option<TransferChoice>,
+        conflicts: transfer::Conflicts,
+    ) {
         let Self {
             to,
             sources,
@@ -358,12 +396,17 @@ impl PendingTransfer {
         dialog.present();
         let hold = window.application().map(|app| app.hold());
         let count = sources.len();
-        let policy = collision.unwrap_or(transfer::Collision::Skip);
         let job = gio::spawn_blocking(move || {
             undo::run_file_operation(|| {
+                let policy = match choice {
+                    Some(TransferChoice::KeepBoth) => transfer::Collision::KeepBoth,
+                    Some(TransferChoice::Overwrite) => transfer::Collision::Overwrite(&conflicts),
+                    _ => transfer::Collision::Skip,
+                };
                 let (mut created, mut removed, mut receipts) = (Vec::new(), Vec::new(), Vec::new());
                 let mut failure = None;
                 let mut skipped = 0;
+                let mut replaced = 0;
                 for source in sources {
                     if cancel.is_cancelled() {
                         failure = Some("Cancelled".into());
@@ -377,21 +420,36 @@ impl PendingTransfer {
                         }
                     };
                     match source.transfer(&to, moving, policy, &cancel) {
-                        Ok(result) => {
+                        Ok(mut result) => {
                             created.push(result.name.clone());
-                            if moving {
-                                let receipt = transfer::Moved::new(source, to.clone(), result);
-                                removed.push(receipt.original_path().to_owned());
+                            replaced += usize::from(result.replaced_destination);
+                            if result.removed_source {
+                                removed.push(source.path().to_owned());
+                            }
+                            if let Some(warning) = result.warning.take() {
+                                failure = Some(warning);
+                                break;
+                            }
+                            if let Some(receipt) = transfer::Moved::new(source, to.clone(), result)
+                            {
                                 receipts.push(receipt);
                             }
                         }
                         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => skipped += 1,
+                        Err(error)
+                            if error.get_ref().is_some_and(|cause| {
+                                cause.is::<transfer::PreservedDestination>()
+                            }) =>
+                        {
+                            failure = Some(error.to_string());
+                            break;
+                        }
                         Err(error) => {
                             failure.get_or_insert_with(|| error.to_string());
                         }
                     }
                 }
-                (created, removed, receipts, failure, skipped)
+                (created, removed, receipts, failure, skipped, replaced)
             })
         });
         glib::MainContext::default().spawn_local(async move {
@@ -402,11 +460,11 @@ impl PendingTransfer {
                 window.disconnect(on_close);
             }
             dialog.close();
-            let Ok((created, removed, receipts, failure, skipped)) = result else {
+            let Ok((created, removed, receipts, failure, skipped, replaced)) = result else {
                 history.notify("File transfer worker failed");
                 return;
             };
-            let done = created.len();
+            let done = if moving { removed.len() } else { created.len() };
             history.removed(&removed);
             history.restored_many(created);
             let verb = if moving { "moved" } else { "copied" };
@@ -416,7 +474,7 @@ impl PendingTransfer {
                 format!("{done} of {count} files {verb}")
             };
             if skipped > 0 {
-                let when = if collision.is_none() {
+                let when = if choice.is_none() {
                     " discovered after the check"
                 } else {
                     ""
@@ -424,6 +482,12 @@ impl PendingTransfer {
                 title.push_str(&format!(
                     " · {skipped} skipped due to filename conflicts{when}"
                 ));
+            }
+            if replaced > 0 {
+                title.push_str(&format!(" · {replaced} destination files replaced"));
+                if moving && !receipts.is_empty() {
+                    title.push_str(" · Undo covers moves without replacement");
+                }
             }
             if let Some(failure) = failure {
                 title.push_str(&format!(" · {failure}"));
@@ -459,7 +523,7 @@ mod tests {
                 let result = source
                     .transfer(&target, true, transfer::Collision::Skip, &cancel)
                     .unwrap();
-                transfer::Moved::new(source, target.clone(), result)
+                transfer::Moved::new(source, target.clone(), result).unwrap()
             })
             .collect();
         let group = MoveGroup(Mutex::new(receipts));

@@ -1,5 +1,6 @@
 //! One window and one chronological Undo history across four operation types.
 use super::*;
+use adw::prelude::MessageDialogExt;
 
 fn transient(window: &adw::ApplicationWindow) -> Option<gtk::Window> {
     gtk::Window::list_toplevels()
@@ -139,6 +140,11 @@ pub(super) fn run(app: &adw::Application) {
             transient(&window).is_some_and(|w| &w != picker)
         });
         let prompt = dialog();
+        let message = prompt.downcast_ref::<adw::MessageDialog>().unwrap();
+        assert_eq!(
+            message.response_appearance("overwrite"),
+            adw::ResponseAppearance::Destructive
+        );
         assert!(widgets(prompt.upcast_ref()).iter().any(|widget| {
             widget
                 .downcast_ref::<gtk::Label>()
@@ -178,6 +184,18 @@ pub(super) fn run(app: &adw::Application) {
     assert_eq!(std::fs::read(&copy).unwrap(), b"existing");
     assert_eq!(
         std::fs::read(copies.path().join("3-photo (2).png")).unwrap(),
+        std::fs::read(base.join(names[2])).unwrap()
+    );
+    assert!(!completed());
+
+    let picker = choose_destination("copy-to", copies.path());
+    button(&conflict_dialog(&picker), "Overwrite");
+    wait(
+        "Copy To replaces the authorized file without adding Undo",
+        || toast_visible("1 files copied · 1 destination files replaced"),
+    );
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
         std::fs::read(base.join(names[2])).unwrap()
     );
     assert!(!completed());
@@ -265,8 +283,41 @@ pub(super) fn run(app: &adw::Application) {
         std::fs::read(base.join("2.mp4")).unwrap(),
         std::fs::read(video).unwrap()
     );
+
+    let original = std::fs::read(base.join(names[0])).unwrap();
+    let replaced = to.path().join(names[0]);
+    std::fs::write(&replaced, b"previous destination").unwrap();
+    mark_pair(0, 1);
+    let picker = choose_destination("move-to", to.path());
+    let prompt = conflict_dialog(&picker);
+    assert!(
+        prompt
+            .downcast_ref::<adw::MessageDialog>()
+            .unwrap()
+            .body()
+            .contains("Moves that replace a destination cannot be undone.")
+    );
+    button(&prompt, "Overwrite");
+    wait(
+        "mixed overwrite Move completes and reports the Undo scope",
+        || {
+            completed()
+                && toast_visible(
+                    "2 files moved · 1 destination files replaced · Undo covers moves without replacement",
+                )
+        },
+    );
+    assert!(!base.join(names[0]).exists() && !base.join(names[1]).exists());
+    assert_eq!(std::fs::read(&replaced).unwrap(), original);
+    focused();
+    key("ctrl+z");
+    wait("only the non-overwriting move is undone", || {
+        base.join(names[1]).is_file() && !completed()
+    });
+    assert!(!base.join(names[0]).exists() && !to.path().join(names[1]).exists());
+    assert_eq!(std::fs::read(replaced).unwrap(), original);
     window.close();
     eprintln!(
-        "PASS GTK transfers: no prompt for free Copy/Move, real collision Cancel/Keep Both/Skip, partial Copy, and grouped Move in chronological Undo"
+        "PASS GTK transfers: free Copy/Move, Cancel/Keep Both/Skip/Overwrite, partial Copy, and Undo for moves without replacement"
     );
 }

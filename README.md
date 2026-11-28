@@ -68,6 +68,7 @@ No transition.
 **Unreleased development version: `0.2.9-dev`.** The development branch
 adds image comparison, thumbnail multi-selection, grouped file operations
 and Undo, sorting, clipboard actions, video speed control and frame export.
+Copy To and Move To offer an explicit Overwrite choice for existing files.
 The development shortcuts include Ctrl+Shift+C for comparison, Ctrl+C for
 file clipboard contents, Ctrl+Z for Undo and S for video frame export.
 [Development features and acceptance checklist](docs/development/V0.2.9_FEATURES.md) ·

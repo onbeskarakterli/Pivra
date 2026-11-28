@@ -188,3 +188,77 @@ pub(super) fn run_recents(app: &adw::Application) {
         "PASS successful recent history, failed open exclusion, same-window open, missing file, clear, disable and version label"
     );
 }
+
+pub(super) fn run_favorites(app: &adw::Application) {
+    let photos = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    for name in ["1.png", "2.png"] {
+        std::fs::write(photos.path().join(name), b"controlled photo").unwrap();
+    }
+    let config = glib::user_config_dir().join("pivra");
+    std::fs::create_dir_all(&config).unwrap();
+    let store = config.join("favorite-folders.conf");
+    std::fs::write(
+        &store,
+        format!("Empty\t{}\n", gio::File::for_path(empty.path()).uri()),
+    )
+    .unwrap();
+    let file =
+        input::OpenedFile::from_file(&gio::File::for_path(photos.path().join("1.png"))).unwrap();
+    window::build(app, &Default::default(), Some(file));
+    let window = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let menu = widgets(window.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "favorite-folders-button")
+        .and_downcast::<gtk::MenuButton>()
+        .unwrap();
+    let button = |name: &str, label: Option<&str>| {
+        menu.popup();
+        let popover = menu.popover().unwrap();
+        wait("favorites popup mapped", || popover.is_mapped());
+        widgets(popover.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|button| {
+                button.widget_name() == name
+                    && label.is_none_or(|label| button.label().as_deref() == Some(label))
+            })
+            .unwrap()
+    };
+    button("favorite-add-current", None).emit_clicked();
+    let document = std::fs::read_to_string(&store).unwrap();
+    assert_eq!(document.lines().count(), 2);
+    button("favorite-add-current", None).emit_clicked();
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), document);
+    button("open-favorite-folder", Some("Empty")).emit_clicked();
+    let empty_view = || {
+        widgets(window.upcast_ref())
+            .iter()
+            .any(|w| w.widget_name() == "empty-media-state" && w.is_visible())
+    };
+    wait("empty favorite displays an empty viewer", empty_view);
+    assert!(
+        !widgets(window.upcast_ref())
+            .iter()
+            .any(|w| w.widget_name() == "viewer-controls" && w.is_visible())
+    );
+    button(
+        "open-favorite-folder",
+        photos.path().file_name().and_then(|name| name.to_str()),
+    )
+    .emit_clicked();
+    wait("favorite opens first naturally ordered file", || {
+        selected(&window, "1.png") && window.lookup_action("next-media").unwrap().is_enabled()
+    });
+    window.lookup_action("next-media").unwrap().activate(None);
+    wait("ordinary navigation in favorite folder", || {
+        selected(&window, "2.png")
+    });
+    window.close();
+    eprintln!(
+        "PASS favorite persistence, duplicate protection, empty favorite, same-window open and navigation"
+    );
+}

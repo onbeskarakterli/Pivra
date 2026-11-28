@@ -2,7 +2,12 @@
 use adw::prelude::*;
 use gtk::gio;
 
-pub(super) fn install(window: &adw::ApplicationWindow, viewport: &gtk::Box, viewer: &gtk::Box) {
+pub(super) fn install(
+    window: &adw::ApplicationWindow,
+    viewport: &gtk::Box,
+    viewer: &gtk::Box,
+    controls: &gtk::Box,
+) {
     let button = gtk::Button::with_label("Open File");
     button.set_widget_name("open-file-button");
     button.set_action_name(Some("win.choose-media"));
@@ -19,6 +24,25 @@ pub(super) fn install(window: &adw::ApplicationWindow, viewport: &gtk::Box, view
         .hexpand(true)
         .vexpand(true)
         .build();
+    let folder = gio::SimpleAction::new_stateful("empty-folder", None, &"".to_variant());
+    folder.set_enabled(false);
+    let status = page.downgrade();
+    folder.connect_notify_local(Some("state"), move |action, _| {
+        if let Some(page) = status.upgrade() {
+            let state = action.state();
+            let path = state
+                .as_ref()
+                .and_then(|state| state.str())
+                .unwrap_or_default();
+            page.set_title(if path.is_empty() {
+                "Open a photo or video to get started"
+            } else {
+                "No supported media"
+            });
+            page.set_description((!path.is_empty()).then_some(path));
+        }
+    });
+    window.add_action(&folder);
     let version = gtk::Label::builder()
         .label(env!("CARGO_PKG_VERSION"))
         .css_classes(["caption", "dim-label"])
@@ -43,6 +67,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, viewport: &gtk::Box, view
     let present = gio::SimpleAction::new_stateful("media-present", None, &false.to_variant());
     present.set_enabled(false);
     let viewer = viewer.downgrade();
+    let controls = controls.downgrade();
     let empty = empty.downgrade();
     present.connect_notify_local(Some("state"), move |action, _| {
         let has_media = action
@@ -55,11 +80,27 @@ pub(super) fn install(window: &adw::ApplicationWindow, viewport: &gtk::Box, view
         if let Some(empty) = empty.upgrade() {
             empty.set_visible(!has_media);
         }
+        if let Some(controls) = controls.upgrade() {
+            controls.set_visible(has_media);
+        }
     });
     window.add_action(&present);
 }
 
+pub(super) fn show_folder(window: &adw::ApplicationWindow, path: &str) {
+    if let Some(action) = window
+        .lookup_action("empty-folder")
+        .and_downcast::<gio::SimpleAction>()
+    {
+        action.set_state(&path.to_variant());
+    }
+}
+
 pub(super) fn update(window: &adw::ApplicationWindow, has_media: bool) {
+    if has_media {
+        show_folder(window, "");
+    }
+
     if let Some(action) = window
         .lookup_action("media-present")
         .and_downcast::<gio::SimpleAction>()

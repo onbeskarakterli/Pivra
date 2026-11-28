@@ -296,6 +296,17 @@ fn save_toolbar_preference(name: &str, value: &str) {
         eprintln!("Pivra: could not save {name}: {error}");
     }
 }
+pub fn load_slideshow_shuffle() -> bool {
+    load_toolbar_preference("slideshow-shuffle.conf").as_deref() == Some("true\n")
+}
+
+pub fn save_slideshow_shuffle(enabled: bool) {
+    save_toolbar_preference(
+        "slideshow-shuffle.conf",
+        if enabled { "true" } else { "false" },
+    );
+}
+
 pub fn load_slideshow_duration() -> u32 {
     load_toolbar_preference("slideshow-duration.conf")
         .and_then(|value| value.trim().parse().ok())

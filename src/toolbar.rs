@@ -104,6 +104,10 @@ pub(super) fn slideshow_group(window: &adw::ApplicationWindow) -> gtk::Box {
     duration_row.append(&duration_label);
     duration_row.append(&duration);
     content.append(&duration_row);
+    let shuffle = gtk::CheckButton::with_label("Shuffle");
+    shuffle.set_action_name(Some("win.slideshow-shuffle"));
+    shuffle.set_widget_name("slideshow-shuffle-toggle");
+    content.append(&shuffle);
     popover.set_child(Some(&content));
     button.set_popover(Some(&popover));
     let (weak_window, weak_entry, weak_error, weak_popover) = (

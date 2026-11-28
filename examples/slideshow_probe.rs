@@ -442,6 +442,10 @@ fn main() {
         development_features::context_menu(&app);
         return;
     }
+    if std::env::args().any(|s| s == "--development-slideshow-shuffle") {
+        slideshow_effects::run_shuffle(&app);
+        return;
+    }
     if std::env::args().any(|s| s == "--development-slideshow-effects") {
         slideshow_effects::run(&app);
         return;

@@ -6,7 +6,7 @@ use gtk::{gio, glib};
 use pivra::{
     image_pipeline::Phase,
     media::MediaKind,
-    slideshow::{Clock, VideoCompletion, VideoState, target},
+    slideshow::{Clock, Shuffle, VideoCompletion, VideoState, target},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -44,6 +44,8 @@ pub(super) struct Session {
     running: Cell<bool>,
     clock: RefCell<Clock>,
     transition_duration: Cell<u32>,
+    shuffled: Cell<bool>,
+    shuffle: RefCell<Shuffle>,
     origin: Instant,
     revision: Cell<Option<u64>>,
     last_path: RefCell<Option<PathBuf>>,
@@ -165,6 +167,7 @@ impl Session {
             return;
         };
         self.running.set(true);
+        self.shuffle.replace(Shuffle::default());
         self.failed.borrow_mut().clear();
         self.clock.borrow_mut().paused = false;
         self.clock.borrow_mut().reset();
@@ -247,6 +250,7 @@ impl Session {
             id.remove();
         }
         self.unbind_video();
+        self.shuffle.replace(Shuffle::default());
         self.failed.borrow_mut().clear();
         self.last_path.borrow_mut().take();
         self.clock.borrow_mut().reset();
@@ -307,7 +311,15 @@ impl Session {
         let mut context = self.context.borrow_mut();
         let next = {
             let failed = self.failed.borrow();
-            target(&context.collection, forward, &failed)
+            if self.shuffled.get() {
+                self.shuffle
+                    .borrow_mut()
+                    .target(&context.collection, forward, &failed, |count| {
+                        glib::random_int_range(0, i32::try_from(count).unwrap_or(i32::MAX)) as usize
+                    })
+            } else {
+                target(&context.collection, forward, &failed)
+            }
         };
         let Some(index) = next else {
             drop(context);
@@ -481,6 +493,8 @@ pub(super) fn install(
         running: Cell::new(false),
         clock: RefCell::new(Clock::new(seconds)),
         transition_duration: Cell::new(pivra::settings::load_slideshow_duration()),
+        shuffled: Cell::new(pivra::settings::load_slideshow_shuffle()),
+        shuffle: RefCell::default(),
         origin: Instant::now(),
         revision: Cell::new(None),
         last_path: RefCell::new(None),
@@ -572,6 +586,21 @@ pub(super) fn install(
         }
     });
     window.add_action(&duration);
+    let shuffle = gio::SimpleAction::new_stateful(
+        "slideshow-shuffle",
+        None,
+        &this.shuffled.get().to_variant(),
+    );
+    let state = this.clone();
+    shuffle.connect_change_state(move |action, value| {
+        if let Some(enabled) = value.and_then(|value| value.get::<bool>()) {
+            state.shuffled.set(enabled);
+            state.shuffle.replace(Shuffle::default());
+            action.set_state(&enabled.to_variant());
+            pivra::settings::save_slideshow_shuffle(enabled);
+        }
+    });
+    window.add_action(&shuffle);
     let effect = pivra::settings::load_slideshow_effect();
     this.view.set_slideshow_effect(effect);
     let transition = gio::SimpleAction::new_stateful(

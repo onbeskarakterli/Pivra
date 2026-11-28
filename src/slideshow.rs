@@ -1,5 +1,11 @@
 //! Slideshow timing and bounded catalog traversal. No GTK clocks or decoder.
-use crate::{catalog::MediaCollection, media::MediaKind};
+use crate::{
+    catalog::MediaCollection,
+    media::{MediaItem, MediaKind},
+};
+
+mod shuffle;
+pub use shuffle::Shuffle;
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 pub const DEFAULT_SECONDS: u32 = 5;
 pub const DEFAULT_TRANSITION_MS: u32 = 300;
@@ -219,13 +225,14 @@ pub fn target(
                 (start + n - step) % n
             }
         })
-        .find(|&i| {
-            let item = &collection.items()[i];
-            !failed.contains(item.path())
-                && (item.kind() == MediaKind::Video
-                    || crate::discovery::supported_photo(item.path()))
-        })
+        .find(|&i| eligible(&collection.items()[i], failed))
 }
+
+fn eligible(item: &MediaItem, failed: &HashSet<PathBuf>) -> bool {
+    !failed.contains(item.path())
+        && (item.kind() == MediaKind::Video || crate::discovery::supported_photo(item.path()))
+}
+
 #[cfg(test)]
 #[test]
 fn transition_duration_reserves_at_least_half_the_interval_for_the_photo() {

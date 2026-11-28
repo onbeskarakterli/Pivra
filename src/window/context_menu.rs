@@ -87,6 +87,11 @@ fn populate(
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     if video {
         add("Play / Pause", "context-playback");
+        append_cascade(&content, menus, "A–B Loop", "video-segment", |choices| {
+            for (action, label) in crate::image_view::video_loop::OPTIONS {
+                choices.append(&rows::action(window, menus, label, action, None, false));
+            }
+        });
         add_submenu(
             &content,
             window,

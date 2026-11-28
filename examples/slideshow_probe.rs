@@ -418,6 +418,10 @@ fn main() {
         video_mouse::run(&app);
         return;
     }
+    if std::env::args().any(|s| s == "--development-video-loop") {
+        video_speed::run_segment(&app);
+        return;
+    }
     if std::env::args().any(|s| s == "--development-video-speed") {
         video_speed::run(&app);
         return;

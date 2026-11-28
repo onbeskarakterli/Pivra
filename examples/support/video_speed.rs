@@ -215,3 +215,113 @@ pub(super) fn run(app: &adw::Application) {
         "PASS GPU playback speed, paused position, seek/repeat clock, both menus, fullscreen and navigation"
     );
 }
+
+pub(super) fn run_segment(app: &adw::Application) {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("one.mp4");
+    std::fs::copy(
+        std::env::args().find(|arg| arg.ends_with(".mp4")).unwrap(),
+        &video,
+    )
+    .unwrap();
+    let photo = dir.path().join("two.png");
+    std::fs::copy("tests/fixtures/images/wide.png", &photo).unwrap();
+    window::build(
+        app,
+        &Default::default(),
+        Some(input::OpenedFile::from_file(&gio::File::for_path(video)).unwrap()),
+    );
+    let window = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let action = |name: &str| window.lookup_action(name).unwrap();
+    wait("A–B loop available for seekable video", || {
+        window.is_active() && action("video-loop-start").is_enabled()
+    });
+    let bar = named(window.upcast_ref(), "video-speed-button")
+        .parent()
+        .unwrap();
+    let controls = widgets(&bar);
+    let play = controls
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Button>())
+        .find(|button| button.icon_name().as_deref() == Some("media-playback-pause-symbolic"))
+        .unwrap();
+    let position = controls
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Scale>())
+        .find(|scale| scale.adjustment().step_increment() == 0.001)
+        .unwrap();
+    let rate = action("video-speed");
+    let gpu = std::env::var("PIVRA_VIDEO_BACKEND").as_deref() != Ok("stock");
+    let clock = controls
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk::Label>())
+        .unwrap();
+    let seek_to = |fraction: f64, timestamp: &str| {
+        position.set_value(fraction);
+        wait("timeline reflects completed seek", || {
+            clock.text().starts_with(timestamp) && (!gpu || rate.is_enabled())
+        });
+    };
+    play.emit_clicked();
+    wait("video paused", || {
+        play.icon_name().as_deref() == Some("media-playback-start-symbolic")
+    });
+    if gpu {
+        wait("GPU speed is ready", || rate.is_enabled());
+        rate.activate(Some(&"1.5".to_variant()));
+        wait("nondefault speed confirmed", || {
+            rate.is_enabled() && rate.state().unwrap().str() == Some("1.5")
+        });
+    }
+    let rate_before = rate.state();
+    seek_to(0.13, "0:01 /");
+    development_features::native_key("a");
+    wait("A selected", || action("video-loop-end").is_enabled());
+    seek_to(0., "0:00 /");
+    action("video-loop-end").activate(None);
+    assert_eq!(
+        position.tooltip_text().as_deref(),
+        Some("Loop end must be after loop start")
+    );
+    seek_to(0.28, "0:03 /");
+    development_features::native_key("b");
+    wait("B selected", || {
+        position.tooltip_text().as_deref() == Some("A–B Loop active")
+    });
+    let repeat = controls
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::ToggleButton>())
+        .find(|b| b.icon_name().as_deref() == Some("media-playlist-repeat-symbolic"))
+        .unwrap();
+    repeat.set_active(true);
+    play.emit_clicked();
+    wait("playing past B returns to A", || {
+        (0.1..0.21).contains(&position.value())
+    });
+    wait("played inside the segment", || position.value() >= 0.23);
+    wait("repeated segment seek", || {
+        (0.1..0.21).contains(&position.value())
+    });
+    assert_eq!(rate.state(), rate_before);
+    play.emit_clicked();
+    wait("paused inside segment", || {
+        play.icon_name().as_deref() == Some("media-playback-start-symbolic")
+    });
+    seek_to(0.55, "0:06 /");
+    assert_eq!(
+        play.icon_name().as_deref(),
+        Some("media-playback-start-symbolic")
+    );
+    assert!(repeat.is_active());
+    development_features::open_uri(&window, &photo);
+    wait("navigation clears loop markers", || {
+        !action("video-loop-clear").is_enabled()
+    });
+    window.close();
+    eprintln!(
+        "PASS seekable video A–B loop, invalid endpoints, repeat priority, rate, paused seek and media reset"
+    );
+}

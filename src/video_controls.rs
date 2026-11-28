@@ -1,5 +1,5 @@
 //! Compact native video controls, separate from animated-image playback.
-use super::video_speed::SpeedControl;
+use super::{video_loop::Segment, video_speed::SpeedControl};
 use gtk::{glib, prelude::*};
 use std::{
     cell::Cell,
@@ -17,6 +17,7 @@ pub(super) struct Controls {
     mute: gtk::ToggleButton,
     speed: SpeedControl,
     loop_button: gtk::ToggleButton,
+    segment: Rc<Segment>,
     slideshow: Rc<Cell<bool>>,
     stream: Rc<std::cell::RefCell<Option<gtk::MediaStream>>>,
     updating: Rc<Cell<bool>>,
@@ -42,6 +43,7 @@ impl Controls {
     pub fn set_slideshow(&self, active: bool) {
         self.slideshow.set(active);
         self.loop_button.set_sensitive(!active);
+        self.segment.suspend(active);
     }
 
     pub fn new(window: &adw::ApplicationWindow) -> Self {
@@ -238,6 +240,7 @@ impl Controls {
         ] {
             bar.append(child);
         }
+        let segment = Segment::install(window, &position, scrubbing.clone());
         let result = Self {
             slideshow: Rc::new(Cell::new(false)),
             bar,
@@ -248,6 +251,7 @@ impl Controls {
             mute,
             speed,
             loop_button,
+            segment,
             stream,
             updating,
             scrubbing,
@@ -371,6 +375,7 @@ impl Controls {
     }
 
     pub fn attach(&self, media: Option<gtk::MediaStream>) {
+        self.segment.attach(media.as_ref());
         *self.stream.borrow_mut() = media;
         self.speed.attach();
         self.bar.set_visible(self.stream.borrow().is_some());
@@ -388,11 +393,13 @@ impl Controls {
             let slideshow = self.slideshow.clone();
             let repeat = self.loop_button.downgrade();
             let current = Rc::downgrade(&self.stream);
+            let segment = Rc::downgrade(&self.segment);
             media.connect_notify_local(Some("ended"), move |ended, _| {
                 let (Some(repeat), Some(current)) = (repeat.upgrade(), current.upgrade()) else {
                     return;
                 };
                 if slideshow.get()
+                    || segment.upgrade().is_some_and(|segment| segment.active())
                     || !ended.is_ended()
                     || !repeat.is_active()
                     || !ended.is_seekable()

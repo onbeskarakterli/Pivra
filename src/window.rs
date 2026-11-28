@@ -1185,6 +1185,11 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             {
                 return glib::Propagation::Stop;
             }
+            if weak_window.upgrade().is_some_and(|window| {
+                crate::image_view::video_loop::handle_key(&window, key, modifiers)
+            }) {
+                return glib::Propagation::Stop;
+            }
             if !modifiers.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)
                 && video_keys.video_key(key, modifiers.contains(gdk::ModifierType::CONTROL_MASK))
             {

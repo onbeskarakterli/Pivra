@@ -78,6 +78,8 @@ use std::time::{Duration, Instant};
 static CONTROLLED_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[path = "support/development_features.rs"]
 mod development_features;
+#[path = "support/image_edits.rs"]
+mod image_edits;
 #[path = "support/open_latency.rs"]
 mod open_latency;
 #[path = "support/opening.rs"]
@@ -385,6 +387,10 @@ fn main() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gio::Cancellable>).unwrap();
+    if std::env::args().any(|s| s == "--development-image-edit") {
+        image_edits::run(&app);
+        return;
+    }
     if std::env::args().any(|s| s == "--development-combined-undo") {
         undo_integration::run(&app);
         return;

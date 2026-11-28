@@ -617,21 +617,75 @@ impl ImageView {
     }
 
     #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
-    pub(super) fn edit_image(&self, op: pivra::image_edit::Operation) {
+    pub(super) fn edit_source(&self) -> Option<(gtk::gdk::Texture, pivra::image_edit::Edit)> {
         if !self.can_edit_image() {
-            return;
+            return None;
         }
+        let tex = self.texture.borrow().clone()?;
+        let edit = actual_paintable::displayed_edit(&self.picture, &tex);
+        Some((tex, edit))
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
+    pub(super) fn edit_image(&self, op: pivra::image_edit::Operation) {
+        if let Some((texture, previous)) = self.edit_source() {
+            let edit = previous.apply(op, (texture.width(), texture.height()));
+            self.present_edit(&texture, edit, |center| op.map_center(center));
+        }
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
+    pub(super) fn crop_image(&self, bounds: pivra::image_edit::Crop) {
+        if let Some((texture, mut edit)) = self.edit_source() {
+            let source = (texture.width(), texture.height());
+            let existing = edit
+                .crop
+                .unwrap_or_else(|| pivra::image_edit::Crop::full(edit.oriented_size(source)));
+            if bounds != pivra::image_edit::Crop::full(existing.size()) {
+                edit.crop = Some(pivra::image_edit::Crop {
+                    x: existing.x + bounds.x,
+                    y: existing.y + bounds.y,
+                    ..bounds
+                });
+                self.present_edit(&texture, edit, |_| (0.5, 0.5));
+            }
+        }
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit crop overlay")]
+    pub(super) fn crop_geometry(&self) -> Option<pivra::viewing::Geometry> {
         let source = self.texture.borrow();
-        let Some(texture) = source.as_ref() else {
-            return;
-        };
+        let texture = source.as_ref()?;
+        let image = actual_paintable::displayed_size(&self.picture, texture);
+        let mode = self
+            .mode_action
+            .state()
+            .and_then(|id| id.str().and_then(ViewMode::from_id))
+            .unwrap_or(ViewMode::Actual);
+        self.transform.borrow_mut().geometry(
+            image,
+            (self.picture.width() as f64, self.picture.height() as f64),
+            mode,
+        )
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit crop overlay")]
+    pub(super) fn set_crop_active(&self, active: bool) {
+        self.minimap.set_crop(active);
+    }
+
+    fn present_edit(
+        &self,
+        texture: &gtk::gdk::Texture,
+        edit: pivra::image_edit::Edit,
+        map_center: impl FnOnce((f64, f64)) -> (f64, f64),
+    ) {
         let state = self.mode_action.state();
         let id = state
             .as_ref()
             .and_then(|value| value.str())
             .unwrap_or("fit");
         let mode = ViewMode::from_id(id).unwrap_or(ViewMode::Actual);
-        let edit = actual_paintable::displayed_edit(&self.picture, texture).apply(op);
         let (w, h) = edit.size((texture.width(), texture.height()));
         self.transform.borrow_mut().reframe(
             actual_paintable::displayed_size(&self.picture, texture),
@@ -640,7 +694,7 @@ impl ImageView {
                 f64::from(self.picture.width()),
                 f64::from(self.picture.height()),
             ),
-            |center| op.map_center(center),
+            map_center,
         );
         let paintable = actual_paintable::ActualPaintable::transformed(
             texture,

@@ -5,6 +5,11 @@ use adw::prelude::*;
 use gtk::{gdk, gio};
 use pivra::image_edit::Operation;
 
+#[path = "image_edit/crop.rs"]
+mod crop;
+
+pub(super) const CROP: &str = crop::OPEN;
+
 pub(super) const TRANSFORM: &str = "transform-image";
 pub(super) const OPTIONS: [(&str, &str); 5] = [
     ("clockwise", "Rotate Clockwise"),
@@ -15,13 +20,14 @@ pub(super) const OPTIONS: [(&str, &str); 5] = [
 ];
 
 pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
+    crop::install(window, view);
     let action = gio::SimpleAction::new(TRANSFORM, Some(gtk::glib::VariantTy::STRING));
     let weak = window.downgrade();
     let view = view.clone();
     action.connect_activate(move |_, target| {
         if weak
             .upgrade()
-            .is_none_or(|window| super::slideshow::active(&window))
+            .is_none_or(|window| super::slideshow::active(&window) || crop::active(&window))
         {
             return;
         }
@@ -36,6 +42,14 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
         view.edit_image(op);
     });
     window.add_action(&action);
+}
+
+pub(super) fn cancel_crop_key(window: &adw::ApplicationWindow, key: gdk::Key) -> bool {
+    if key == gdk::Key::Escape && crop::active(window) {
+        crop::close(window);
+        return true;
+    }
+    false
 }
 
 pub(super) fn handle_key(
@@ -53,6 +67,7 @@ pub(super) fn handle_key(
             | gdk::ModifierType::HYPER_MASK);
     if key.to_lower() != gdk::Key::r
         || (!relevant.is_empty() && relevant != gdk::ModifierType::SHIFT_MASK)
+        || crop::active(window)
         || !view.can_edit_image()
     {
         return false;

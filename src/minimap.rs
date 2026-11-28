@@ -21,6 +21,7 @@ pub struct Map {
     region: Cell<Option<Geometry>>,
     size: Cell<(i32, i32)>,
     slideshow: Cell<bool>,
+    crop: Cell<bool>,
     closed: Cell<bool>,
     clock: RefCell<Option<(glib::WeakRef<gdk::FrameClock>, glib::SignalHandlerId)>>,
 }
@@ -73,6 +74,7 @@ impl Map {
             region: Cell::new(None),
             size: Cell::new((0, 0)),
             slideshow: Cell::new(false),
+            crop: Cell::new(false),
             closed: Cell::new(false),
             clock: RefCell::new(None),
         });
@@ -172,7 +174,7 @@ impl Map {
         // Container-level mask: each control still owns its normal `visible`
         // flag (hover, pin, enabled, etc.). No preference or timer is changed.
         // Map/unmap makes the mask effective before either UI can be painted.
-        let show = !self.root.is_mapped();
+        let show = !self.root.is_mapped() && !self.crop.get();
         let mut child = parent.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
@@ -214,6 +216,12 @@ impl Map {
         } else {
             self.refresh();
         }
+    }
+    #[allow(dead_code, reason = "Standalone probes omit crop controls")]
+    pub fn set_crop(&self, active: bool) {
+        self.crop.set(active);
+        self.refresh();
+        self.sync_navigation();
     }
     pub fn close(&self) {
         self.closed.set(true);
@@ -297,7 +305,11 @@ impl Map {
         true
     }
     fn refresh(&self) {
-        if self.closed.get() || self.slideshow.get() || self.phase.get() != Phase::FullReady {
+        if self.closed.get()
+            || self.slideshow.get()
+            || self.crop.get()
+            || self.phase.get() != Phase::FullReady
+        {
             self.hide();
             return;
         }

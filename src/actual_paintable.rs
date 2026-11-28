@@ -107,15 +107,28 @@ fn draw_texture(
         return;
     }
     let (width, height) = (texture.width() as f32, texture.height() as f32);
-    let (out_width, out_height) = edit.size((texture.width(), texture.height()));
+    let oriented = edit.oriented_size((texture.width(), texture.height()));
+    let bounds = edit
+        .crop
+        .unwrap_or_else(|| pivra::image_edit::Crop::full(oriented));
+    snapshot.push_clip(&gtk::graphene::Rect::new(
+        g.x as f32,
+        g.y as f32,
+        g.width as f32,
+        g.height as f32,
+    ));
     snapshot.save();
     snapshot.translate(&gtk::graphene::Point::new(g.x as f32, g.y as f32));
     snapshot.scale(
-        g.width as f32 / out_width as f32,
-        g.height as f32 / out_height as f32,
+        g.width as f32 / bounds.width as f32,
+        g.height as f32 / bounds.height as f32,
     );
+    snapshot.translate(&gtk::graphene::Point::new(
+        -bounds.x as f32,
+        -bounds.y as f32,
+    ));
     if edit.mirror {
-        snapshot.translate(&gtk::graphene::Point::new(out_width as f32, 0.));
+        snapshot.translate(&gtk::graphene::Point::new(oriented.0 as f32, 0.));
         snapshot.scale(-1., 1.);
     }
     let (x, y) = match edit.turns {
@@ -132,6 +145,7 @@ fn draw_texture(
         &gtk::graphene::Rect::new(0., 0., width, height),
     );
     snapshot.restore();
+    snapshot.pop();
 }
 
 pub(super) fn displayed_edit(picture: &gtk::Picture, texture: &gdk::Texture) -> Edit {

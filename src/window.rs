@@ -1094,6 +1094,12 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             }
             if weak_window
                 .upgrade()
+                .is_some_and(|window| image_edit::cancel_crop_key(&window, key))
+            {
+                return glib::Propagation::Stop;
+            }
+            if weak_window
+                .upgrade()
                 .is_some_and(|window| compare_view::handle_key(&window, key, modifiers))
             {
                 return glib::Propagation::Stop;

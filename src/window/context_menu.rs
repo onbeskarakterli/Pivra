@@ -122,6 +122,14 @@ fn populate(
     }
     if editable_image && !video && !slideshow::active(window) {
         append_cascade(&content, menus, "Edit Image", "edit-image", |choices| {
+            choices.append(&rows::action(
+                window,
+                menus,
+                "Crop Image",
+                image_edit::CROP,
+                None,
+                false,
+            ));
             for (id, label) in image_edit::OPTIONS {
                 choices.append(&rows::action(
                     window,

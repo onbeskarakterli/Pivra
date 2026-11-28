@@ -92,3 +92,50 @@ pub(in super::super) fn present_filtered(
         texture, transform, mode, filter,
     )));
 }
+
+pub(super) fn remember(window: &adw::ApplicationWindow, path: &std::path::Path) {
+    if let Some(record) = window.lookup_action("record-recent-media") {
+        record.activate(Some(&gio::File::for_path(path).uri().to_variant()));
+    }
+}
+
+pub(super) fn remember_video(
+    window: &adw::ApplicationWindow,
+    media: &gtk::MediaFile,
+    path: &std::path::Path,
+) {
+    if window.lookup_action("record-recent-media").is_none() {
+        return;
+    }
+    let owner = window.downgrade();
+    let path = path.to_owned();
+    let recorded = Rc::new(Cell::new(false));
+    let record = Rc::new(move |media: &gtk::MediaFile| {
+        if recorded.get()
+            || !media.is_prepared()
+            || !media.has_video()
+            || media.error().is_some()
+            || media.intrinsic_width() <= 0
+            || media.intrinsic_height() <= 0
+        {
+            return;
+        }
+        let Some(window) = owner.upgrade().filter(|window| window.is_visible()) else {
+            return;
+        };
+        let current = window
+            .lookup_action("context-media")
+            .and_then(|action| action.state());
+        if current.as_ref().and_then(|value| value.str())
+            == Some(gio::File::for_path(&path).uri().as_str())
+        {
+            recorded.set(true);
+            remember(&window, &path);
+        }
+    });
+    let ready = record.clone();
+    media.connect_notify_local(Some("prepared"), move |media, _| ready(media));
+    let ready = record.clone();
+    media.connect_invalidate_size(move |media| ready(media));
+    record(media);
+}

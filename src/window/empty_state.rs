@@ -9,10 +9,13 @@ pub(super) fn install(window: &adw::ApplicationWindow, viewport: &gtk::Box, view
     button.set_halign(gtk::Align::Center);
     button.add_css_class("suggested-action");
     button.add_css_class("pill");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.append(&button);
+    content.append(&super::recent_media::install(window));
     let page = adw::StatusPage::builder()
         .icon_name("folder-open-symbolic")
         .title("Open a photo or video to get started")
-        .child(&button)
+        .child(&content)
         .hexpand(true)
         .vexpand(true)
         .build();

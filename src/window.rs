@@ -55,6 +55,10 @@ mod application_chooser;
 mod file_chooser;
 #[path = "window/open_folder.rs"]
 mod open_folder;
+#[path = "window/places.rs"]
+mod places;
+#[path = "window/recent_media.rs"]
+mod recent_media;
 #[path = "window/reveal.rs"]
 mod reveal;
 #[path = "window/slideshow_interaction.rs"]

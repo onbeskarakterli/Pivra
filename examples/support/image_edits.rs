@@ -104,3 +104,87 @@ pub(super) fn run(app: &adw::Application) {
         "PASS image orientation actions, crop ratio, Escape, Apply, unchanged source, resize controls/cancel and navigation reset"
     );
 }
+
+pub(super) fn run_recents(app: &adw::Application) {
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("1.png");
+    let broken = folder.path().join("3.png");
+    std::fs::write(&source, b"controlled photo").unwrap();
+    std::fs::write(&broken, b"controlled failure").unwrap();
+    let file = input::OpenedFile::from_file(&gio::File::for_path(&source)).unwrap();
+    window::build(app, &Default::default(), Some(file));
+    let first = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let history = glib::user_config_dir().join("pivra/recent-media.conf");
+    wait("displayed file appears in private history", || {
+        std::fs::read_to_string(&history).is_ok_and(|text| text.contains("1.png"))
+    });
+    development_features::open_uri(&first, &broken);
+    wait("bad file was rejected", || {
+        widgets(first.upcast_ref()).iter().any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().starts_with("Unable to display image."))
+        })
+    });
+    assert!(!std::fs::read_to_string(&history).unwrap().contains("3.png"));
+    first.close();
+    window::build(app, &Default::default(), None);
+    let second = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let buttons = || {
+        widgets(second.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .collect::<Vec<_>>()
+    };
+    let recent = buttons()
+        .into_iter()
+        .find(|b| b.widget_name() == "open-recent-media")
+        .unwrap();
+    recent.emit_clicked();
+    wait("recent opens in the same window", || {
+        selected(&second, "1.png")
+    });
+    assert_eq!(app.windows().len(), 1);
+    second.close();
+    std::fs::remove_file(source).unwrap();
+    window::build(app, &Default::default(), None);
+    let third = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let buttons = || {
+        widgets(third.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .collect::<Vec<_>>()
+    };
+    let entry = buttons()
+        .into_iter()
+        .find(|b| b.widget_name() == "open-recent-media")
+        .unwrap();
+    entry.emit_clicked();
+    wait("missing recent file is handled in place", || {
+        !entry.is_sensitive()
+    });
+    buttons()
+        .into_iter()
+        .find(|b| b.label().as_deref() == Some("Clear History"))
+        .unwrap()
+        .emit_clicked();
+    let toggle = third.lookup_action("keep-recent-media").unwrap();
+    toggle.activate(None);
+    assert_eq!(std::fs::read_to_string(history).unwrap().trim(), "disabled");
+    assert!(widgets(third.upcast_ref()).iter().any(|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text() == env!("CARGO_PKG_VERSION"))
+    }));
+    third.close();
+    eprintln!(
+        "PASS successful recent history, failed open exclusion, same-window open, missing file, clear, disable and version label"
+    );
+}

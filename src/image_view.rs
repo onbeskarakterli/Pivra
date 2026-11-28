@@ -899,6 +899,7 @@ impl ImageView {
         self.video_surface.replace(Some(surface));
         self.mode_action.set_enabled(true);
         self.video.set_visible(true);
+        presentation::remember_video(&window, &media, path);
         self.video_controls
             .attach(Some(media.clone().upcast::<gtk::MediaStream>()));
         self.information.bind_video(&media);
@@ -1347,6 +1348,7 @@ impl ImageView {
                             trace.ready(&ready_path);
                         }
                         status.set_visible(false);
+                        presentation::remember(&window, &ready_path);
                         animation::start(
                             animation_path,
                             generation,

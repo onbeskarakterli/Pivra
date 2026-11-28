@@ -394,6 +394,10 @@ fn main() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gio::Cancellable>).unwrap();
+    if std::env::args().any(|s| s == "--development-recent") {
+        image_edits::run_recents(&app);
+        return;
+    }
     if std::env::args().any(|s| s == "--development-image-edit") {
         image_edits::run(&app);
         return;

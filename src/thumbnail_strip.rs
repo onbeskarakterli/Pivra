@@ -63,6 +63,8 @@ struct Inner {
     selected: Cell<Option<usize>>,
     marks: RefCell<selection::Selection>,
     mark_count: gtk::Label,
+    select_mode: glib::WeakRef<gtk::ToggleButton>,
+    batch_button: glib::WeakRef<gtk::Button>,
     clear_marks: glib::WeakRef<gio::SimpleAction>,
     click_modifiers: Cell<Option<(usize, gdk::ModifierType)>>,
     initial: Cell<Option<usize>>,
@@ -117,6 +119,8 @@ impl ThumbnailStrip {
             selected: Cell::new(None),
             marks: RefCell::default(),
             mark_count,
+            select_mode: glib::WeakRef::new(),
+            batch_button: glib::WeakRef::new(),
             clear_marks: glib::WeakRef::new(),
             click_modifiers: Cell::new(None),
             initial: Cell::new(None),
@@ -337,6 +341,15 @@ impl ThumbnailStrip {
         &self.0.scroller
     }
 
+    pub(super) fn bind_selection_controls(&self, select: &gtk::ToggleButton, batch: &gtk::Button) {
+        self.0.select_mode.set(Some(select));
+        self.0.batch_button.set(Some(batch));
+    }
+
+    pub(crate) fn batch_button(&self) -> glib::WeakRef<gtk::Button> {
+        self.0.batch_button.clone()
+    }
+
     pub(super) fn selection_label(&self) -> &gtk::Label {
         &self.0.mark_count
     }
@@ -353,6 +366,9 @@ impl ThumbnailStrip {
         clear.connect_activate(move |_, _| {
             if let Some(inner) = weak.upgrade() {
                 inner.marks.borrow_mut().clear();
+                if let Some(toggle) = inner.select_mode.upgrade() {
+                    toggle.set_active(false);
+                }
                 inner.redraw_marks();
             }
         });
@@ -632,8 +648,13 @@ impl Inner {
     }
 
     fn dispatch_click(&self, index: usize, modifiers: gdk::ModifierType) {
-        let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+        let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+            || !shift
+                && self
+                    .select_mode
+                    .upgrade()
+                    .is_some_and(|toggle| toggle.is_active());
         let (path, button, active) = {
             let entries = self.entries.borrow();
             let Some(entry) = entries

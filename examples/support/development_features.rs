@@ -1815,10 +1815,43 @@ pub(super) fn multi_selection(app: &adw::Application) {
     });
     if std::env::args().any(|arg| arg == "--check-batch-convert") {
         use adw::prelude::MessageDialogExt;
-        click(1, &["Control_L"]);
+        window
+            .lookup_action("clear-thumbnail-selection")
+            .unwrap()
+            .activate(None);
+        let mode = widget(&window, "thumbnail-select-mode")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap();
+        let direct = widget(&window, "thumbnail-batch-convert")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let batch = window.lookup_action("convert-selected-images").unwrap();
+        assert!(mode.is_mapped() && !direct.is_mapped() && !batch.is_enabled());
+        mode.emit_clicked();
+        assert!(mode.is_active());
+        click(0, &[]);
+        wait(
+            "selection mode shows the direct batch button for two photos",
+            || count.text() == "2 selected" && direct.is_mapped() && batch.is_enabled(),
+        );
+        click(1, &[]);
         wait("a mixed selection is marked", || {
             count.text() == "3 selected"
         });
+        assert!(selected(&window, "3-photo.png"));
+        let filter = widget(&window, "thumbnail-media-filter")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        filter.set_selected(2);
+        assert!(!direct.get_visible() && !batch.is_enabled());
+        filter.set_selected(1);
+        assert!(direct.get_visible() && count.text() == "2 selected" && batch.is_enabled());
+        let sort = window.lookup_action("media-sort").unwrap();
+        sort.activate(Some(&"name-desc".to_variant()));
+        assert!(count.text() == "2 selected" && batch.is_enabled() && direct.get_visible());
+        sort.activate(Some(&"name-asc".to_variant()));
+        filter.set_selected(0);
+        assert_eq!(count.text(), "3 selected");
         let output = tempfile::tempdir().unwrap();
         let existing = output.path().join("1-converted.png");
         std::fs::write(&existing, b"existing output").unwrap();
@@ -1826,10 +1859,26 @@ pub(super) fn multi_selection(app: &adw::Application) {
             .downcast::<gtk::PopoverMenu>()
             .unwrap();
         let choose_batch = || {
+            wait(
+                "marked thumbnail regains its pointer allocation after filtering",
+                || {
+                    cell(2).is_some_and(|thumbnail| {
+                        thumbnail.compute_bounds(&window).is_some_and(|bounds| {
+                            let x = f64::from(bounds.x() + bounds.width() / 2.);
+                            let y = f64::from(bounds.y() + bounds.height() / 2.);
+                            window
+                                .pick(x, y, gtk::PickFlags::DEFAULT)
+                                .is_some_and(|hit| hit == thumbnail || hit.is_ancestor(&thumbnail))
+                        })
+                    })
+                },
+            );
             super::video_mouse::click(&window, &cell(2).unwrap(), "3", "1");
             wait("right-click shows the marked-thumbnail menu", || {
                 menu.is_mapped()
             });
+            assert_eq!(count.text(), "3 selected");
+            assert!(selected(&window, "3-photo.png"));
             let item = widgets(menu.upcast_ref())
                 .into_iter()
                 .find(|child| {
@@ -1858,7 +1907,14 @@ pub(super) fn multi_selection(app: &adw::Application) {
             window.is_active()
         });
         assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 1);
-        let dialog = choose_batch();
+        assert!(direct.is_mapped() && direct.is_sensitive());
+        direct.emit_clicked();
+        wait("direct Batch Convert opens options", || {
+            chooser(&window).is_some()
+        });
+        let dialog = chooser(&window)
+            .and_downcast::<adw::MessageDialog>()
+            .unwrap();
         let choices = widgets(dialog.upcast_ref());
         choices
             .iter()

@@ -20,14 +20,16 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
     let weak_action = action.downgrade();
     let owner = window.downgrade();
     let selection = view.clone();
+    let direct = view.thumbnail_batch_button();
     let update = move || {
         if let (Some(action), Some(window)) = (weak_action.upgrade(), owner.upgrade()) {
             let paths = selection.marked_thumbnails();
-            action.set_enabled(
-                !super::super::slideshow::active(&window)
-                    && paths.len() <= 128
-                    && paths.iter().any(|path| possible_still(path)),
-            );
+            let eligible = paths.iter().filter(|path| possible_still(path)).count();
+            let available = !super::super::slideshow::active(&window) && paths.len() <= 128;
+            action.set_enabled(available && eligible != 0);
+            if let Some(button) = direct.upgrade() {
+                button.set_visible(available && eligible >= 2);
+            }
         }
     };
     for name in ["clear-thumbnail-selection", "slideshow"] {

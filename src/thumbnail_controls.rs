@@ -11,6 +11,24 @@ pub(crate) fn selection_actions() -> gio::Menu {
     menu
 }
 
+pub(super) fn select_toggle() -> gtk::ToggleButton {
+    gtk::ToggleButton::builder()
+        .name("thumbnail-select-mode")
+        .label("Select")
+        .tooltip_text("Select multiple thumbnails (Ctrl+click also works)")
+        .build()
+}
+
+pub(super) fn batch_button() -> gtk::Button {
+    gtk::Button::builder()
+        .name("thumbnail-batch-convert")
+        .label("Batch Convert…")
+        .tooltip_text("Convert the selected still images")
+        .action_name("win.convert-selected-images")
+        .visible(false)
+        .build()
+}
+
 pub(super) fn sort_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     for (id, label) in pivra::media_sort::Order::OPTIONS {

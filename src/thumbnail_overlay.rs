@@ -19,7 +19,7 @@ fn install_css(display: &gtk::gdk::Display) {
             .pivra-thumbnail-controls > button, .pivra-thumbnail-controls > menubutton > button, .pivra-thumbnail-controls > dropdown > button { background: transparent; border: 0; border-radius: 4px; padding: 2px 6px; min-height: 26px; min-width: 24px; box-shadow: none; }\n\
             .pivra-thumbnail-controls > button:hover, .pivra-thumbnail-controls > menubutton > button:hover, .pivra-thumbnail-controls > dropdown > button:hover { background-color: alpha(currentColor, 0.10); }\n\
             .pivra-thumbnail-controls > button:active, .pivra-thumbnail-controls > menubutton > button:active, .pivra-thumbnail-controls > dropdown > button:active { background-color: alpha(currentColor, 0.18); }\n\
-            .pivra-thumbnail-controls > button.pivra-pinned, .pivra-thumbnail-controls > menubutton.pivra-thumbnail-marked > button, .pivra-thumbnail-controls > .pivra-thumbnail-mark-count { color: @accent_color; }\n\
+            .pivra-thumbnail-controls > button:checked, .pivra-thumbnail-controls > button.pivra-pinned, .pivra-thumbnail-controls > menubutton.pivra-thumbnail-marked > button, .pivra-thumbnail-controls > .pivra-thumbnail-mark-count { color: @accent_color; }\n\
             .pivra-thumbnail-cell { background-image: none; background-color: transparent; padding: 0; min-width: 0; min-height: 0; border: none; border-radius: 0; box-shadow: none; }\n\
             .pivra-thumbnail-cell.selected { box-shadow: none; }\n\
             .pivra-thumbnail-selection { background: transparent; border: 0; padding: 0; box-shadow: none; }\n\
@@ -140,8 +140,13 @@ pub(crate) fn install(
     let mark_count = thumbnails.selection_label();
     mark_count.add_css_class("pivra-thumbnail-mark-count");
     let selection = row::selection_button(mark_count);
+    let select_mode = row::select_toggle();
+    let batch = row::batch_button();
+    thumbnails.bind_selection_controls(&select_mode, &batch);
+    controls.prepend(&batch);
     controls.prepend(&selection);
     controls.prepend(mark_count);
+    controls.prepend(&select_mode);
     controls.prepend(&row::sort_button());
     controls.prepend(&filter);
     let filtered = thumbnails.clone();

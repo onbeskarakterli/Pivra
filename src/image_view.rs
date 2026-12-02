@@ -569,6 +569,11 @@ impl ImageView {
         self.thumbnail_strip.widget()
     }
 
+    #[allow(dead_code, reason = "Standalone probes omit batch conversion")]
+    pub(super) fn thumbnail_batch_button(&self) -> glib::WeakRef<gtk::Button> {
+        self.thumbnail_strip.batch_button()
+    }
+
     #[allow(dead_code, reason = "Standalone probes omit batch commands")]
     pub(super) fn marked_thumbnails(&self) -> Vec<PathBuf> {
         self.thumbnail_strip.marked_paths()

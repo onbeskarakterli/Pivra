@@ -171,14 +171,23 @@ pub(super) fn run_recents(app: &adw::Application) {
     wait("missing recent file is handled in place", || {
         !entry.is_sensitive()
     });
-    buttons()
+    let clear = buttons()
         .into_iter()
         .find(|b| b.label().as_deref() == Some("Clear History"))
-        .unwrap()
-        .emit_clicked();
+        .unwrap();
+    let record = third.lookup_action("record-recent-media").unwrap();
+    for uri in [
+        "file:///tmp/pivra-recent-first.png",
+        "file:///tmp/pivra-recent-second.png",
+    ] {
+        record.activate(Some(&uri.to_variant()));
+    }
+    clear.emit_clicked();
     let toggle = third.lookup_action("keep-recent-media").unwrap();
     toggle.activate(None);
-    assert_eq!(std::fs::read_to_string(history).unwrap().trim(), "disabled");
+    wait("latest history change is persisted", || {
+        std::fs::read_to_string(&history).is_ok_and(|text| text.trim() == "disabled")
+    });
     assert!(widgets(third.upcast_ref()).iter().any(|w| {
         w.downcast_ref::<gtk::Label>()
             .is_some_and(|label| label.text() == env!("CARGO_PKG_VERSION"))

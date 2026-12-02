@@ -3,7 +3,10 @@
 use super::places;
 use adw::prelude::*;
 use gtk::{gio, glib};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 const SETTINGS: &str = "recent-media.conf";
 const MAX_ENTRIES: usize = 20;
@@ -58,6 +61,8 @@ struct History {
     document: RefCell<Document>,
     model: gtk::StringList,
     enabled: gio::SimpleAction,
+    saving: Cell<bool>,
+    pending_save: RefCell<Option<String>>,
 }
 
 impl History {
@@ -69,6 +74,8 @@ impl History {
             document: RefCell::new(document),
             model: gtk::StringList::new(&[]),
             enabled,
+            saving: Cell::new(false),
+            pending_save: RefCell::new(None),
         });
         let weak = Rc::downgrade(&history);
         history.enabled.connect_change_state(move |action, state| {
@@ -95,11 +102,28 @@ impl History {
         self.model.splice(0, self.model.n_items(), &display);
     }
 
-    fn persist(&self) {
-        places::save(SETTINGS, &self.document.borrow().serialize());
+    fn persist(self: &Rc<Self>) {
+        self.pending_save
+            .replace(Some(self.document.borrow().serialize()));
+        if self.saving.replace(true) {
+            return;
+        }
+        let history = self.clone();
+        let hold = gio::Application::default().map(|app| app.hold());
+        glib::MainContext::default().spawn_local(async move {
+            // A clear or disable can supersede queued navigation writes.
+            while let Some(snapshot) = history.pending_save.take() {
+                let job = gio::spawn_blocking(move || places::save(SETTINGS, &snapshot));
+                if job.await.is_err() {
+                    eprintln!("Pivra: recent-media save worker failed");
+                }
+            }
+            history.saving.set(false);
+            drop(hold);
+        });
     }
 
-    fn changed(&self) {
+    fn changed(self: &Rc<Self>) {
         self.refresh();
         self.persist();
     }

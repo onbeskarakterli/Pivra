@@ -14,6 +14,8 @@ mod interaction;
 mod minimap;
 #[path = "photo_transition.rs"]
 mod photo_transition;
+#[path = "image_view/pinch.rs"]
+pub(crate) mod pinch;
 #[path = "image_view/presentation.rs"]
 mod presentation;
 #[path = "image_view/presentation_trace.rs"]

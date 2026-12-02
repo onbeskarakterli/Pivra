@@ -576,6 +576,26 @@ fn install_gestures(compare: &Rc<Compare>, side: usize) {
         glib::Propagation::Stop
     });
     compare.panes[side].picture.add_controller(scroll);
+    let weak = Rc::downgrade(compare);
+    crate::image_view::pinch::install(&compare.panes[side].picture, move |step| {
+        let Some(compare) = weak.upgrade() else {
+            return false;
+        };
+        let pane = &compare.panes[side];
+        let Some((image, viewport)) = pane.dimensions() else {
+            return false;
+        };
+        let mut transform = pane.transform.borrow_mut();
+        let mode = pane.mode();
+        let panned = step.travel != (0., 0.) && transform.pan(image, viewport, mode, step.travel);
+        let zoomed = transform.zoom(image, viewport, mode, step.center, step.zoom_delta);
+        drop(transform);
+        if zoomed || panned {
+            pane.redraw();
+            compare.sync(side);
+        }
+        zoomed || panned
+    });
     let drag = gtk::GestureDrag::new();
     drag.set_button(1);
     let last = Rc::new(Cell::new((0., 0.)));

@@ -252,6 +252,41 @@ pub(in super::super) fn install_interaction(
     filter: Rc<Cell<Resampling>>,
     zoom_wheel: Rc<Cell<bool>>,
 ) {
+    let weak = picture.downgrade();
+    let source = texture.clone();
+    let state = transform.clone();
+    let mode_action = action.clone();
+    let pinch_filter = filter.clone();
+    super::pinch::install(picture, move |step| {
+        let Some(picture) = weak.upgrade().filter(|picture| picture.is_mapped()) else {
+            return false;
+        };
+        let source = source.borrow();
+        let Some(texture) = source.as_ref() else {
+            return false;
+        };
+        let mode = mode_action
+            .state()
+            .and_then(|v| v.str().and_then(ViewMode::from_id))
+            .unwrap_or(ViewMode::Actual);
+        let dimensions = super::actual_paintable::displayed_size(&picture, texture);
+        let viewport = (f64::from(picture.width()), f64::from(picture.height()));
+        let mut view = state.borrow_mut();
+        let panned = step.travel != (0., 0.) && view.pan(dimensions, viewport, mode, step.travel);
+        let zoomed = view.zoom(dimensions, viewport, mode, step.center, step.zoom_delta);
+        drop(view);
+        if zoomed || panned {
+            manual(
+                &picture,
+                texture,
+                state.clone(),
+                mode,
+                &mode_action,
+                pinch_filter.clone(),
+            );
+        }
+        zoomed || panned
+    });
     let pointer = Rc::new(Cell::new((0., 0.)));
     let motion = gtk::EventControllerMotion::new();
     let entered = pointer.clone();

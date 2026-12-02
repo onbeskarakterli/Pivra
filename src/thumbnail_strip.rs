@@ -333,6 +333,10 @@ impl ThumbnailStrip {
         inner.scroller.add_controller(keys);
         Self(inner)
     }
+    pub(crate) fn widget(&self) -> &gtk::ScrolledWindow {
+        &self.0.scroller
+    }
+
     pub(super) fn selection_label(&self) -> &gtk::Label {
         &self.0.mark_count
     }

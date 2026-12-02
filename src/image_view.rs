@@ -561,6 +561,14 @@ impl ImageView {
         self.thumbnail_strip.install_selection_action(window);
     }
 
+    #[allow(
+        dead_code,
+        reason = "Standalone probes omit the thumbnail context menu"
+    )]
+    pub(super) fn thumbnail_widget(&self) -> &gtk::ScrolledWindow {
+        self.thumbnail_strip.widget()
+    }
+
     #[allow(dead_code, reason = "Standalone probes omit batch commands")]
     pub(super) fn marked_thumbnails(&self) -> Vec<PathBuf> {
         self.thumbnail_strip.marked_paths()

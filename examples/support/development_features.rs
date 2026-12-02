@@ -1813,6 +1813,113 @@ pub(super) fn multi_selection(app: &adw::Application) {
     wait("control-click marks active and target", || {
         count.is_mapped() && count.text() == "2 selected"
     });
+    if std::env::args().any(|arg| arg == "--check-batch-convert") {
+        use adw::prelude::MessageDialogExt;
+        click(1, &["Control_L"]);
+        wait("a mixed selection is marked", || {
+            count.text() == "3 selected"
+        });
+        let output = tempfile::tempdir().unwrap();
+        let existing = output.path().join("1-converted.png");
+        std::fs::write(&existing, b"existing output").unwrap();
+        let menu = widget(&window, "thumbnail-selection-menu")
+            .downcast::<gtk::PopoverMenu>()
+            .unwrap();
+        let choose_batch = || {
+            super::video_mouse::click(&window, &cell(2).unwrap(), "3", "1");
+            wait("right-click shows the marked-thumbnail menu", || {
+                menu.is_mapped()
+            });
+            let item = widgets(menu.upcast_ref())
+                .into_iter()
+                .find(|child| {
+                    child
+                        .downcast_ref::<gtk::Label>()
+                        .is_some_and(|label| label.text() == "Batch Convert…")
+                })
+                .unwrap();
+            let mut row = item.parent().unwrap();
+            while row.type_().name() != "GtkModelButton" {
+                row = row.parent().unwrap();
+            }
+            assert!(row.is_sensitive() && row.activate());
+            wait("Batch Convert menu item opens options", || {
+                chooser(&window).is_some()
+            });
+            chooser(&window)
+                .and_downcast::<adw::MessageDialog>()
+                .unwrap()
+        };
+        let cancelled = choose_batch();
+        cancelled.response("cancel");
+        cancelled.close();
+        window.present();
+        wait("cancel restores focus without creating output", || {
+            window.is_active()
+        });
+        assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 1);
+        let dialog = choose_batch();
+        let choices = widgets(dialog.upcast_ref());
+        choices
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::DropDown>())
+            .nth(1)
+            .unwrap()
+            .set_selected(1);
+        choices
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::SpinButton>())
+            .nth(1)
+            .unwrap()
+            .set_value(50.);
+        dialog.response("continue");
+        dialog.close();
+        wait("Batch Convert opens the folder chooser", || {
+            chooser(&window).is_some_and(|w| w.is_active())
+        });
+        let picker = chooser(&window).unwrap();
+        native_key("ctrl+l");
+        wait("destination location receives focus", || {
+            gtk::prelude::GtkWindowExt::focus(&picker)
+                .is_some_and(|widget| widget.is::<gtk::Editable>())
+        });
+        gtk::prelude::GtkWindowExt::focus(&picker)
+            .and_downcast::<gtk::Editable>()
+            .unwrap()
+            .set_text(output.path().to_str().unwrap());
+        native_key("Return");
+        let result = || {
+            widgets(window.upcast_ref()).iter().any(|widget| {
+                widget.downcast_ref::<gtk::Label>().is_some_and(|label| {
+                    label.text().contains("2 converted · 1 skipped · 0 failed")
+                })
+            })
+        };
+        wait("batch reports both outputs and the skipped video", result);
+        for name in ["1-converted (2).png", "3-photo-converted.png"] {
+            let path = output.path().join(name);
+            let image = gtk::gdk_pixbuf::Pixbuf::from_file(&path).unwrap();
+            assert_eq!((image.width(), image.height()), (32, 16));
+            assert!(
+                std::fs::read(&path)
+                    .unwrap()
+                    .starts_with(b"\x89PNG\r\n\x1a\n")
+            );
+        }
+        assert_eq!(std::fs::read(&existing).unwrap(), b"existing output");
+        assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 3);
+        for name in ["1.png", "3-photo.png"] {
+            assert_eq!(
+                std::fs::read(folder.path().join(name)).unwrap(),
+                include_bytes!("../../tests/fixtures/images/wide.png")
+            );
+        }
+        window.close();
+        eprintln!(
+            "PASS mixed thumbnail Batch Convert menu, cancel, Keep Both, PNG dimensions, source preservation and skipped video (controlled decode)"
+        );
+        return;
+    }
     if std::env::args().any(|arg| arg == "--check-export-comparison") {
         let export = window.lookup_action("save-video-frame").unwrap();
         window

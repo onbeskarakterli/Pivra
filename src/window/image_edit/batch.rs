@@ -17,6 +17,26 @@ pub(super) const ACTION: &str = "convert-selected-images";
 
 pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &Rc<Undo>) {
     let action = gio::SimpleAction::new(ACTION, None);
+    let weak_action = action.downgrade();
+    let owner = window.downgrade();
+    let selection = view.clone();
+    let update = move || {
+        if let (Some(action), Some(window)) = (weak_action.upgrade(), owner.upgrade()) {
+            let paths = selection.marked_thumbnails();
+            action.set_enabled(
+                !super::super::slideshow::active(&window)
+                    && paths.len() <= 128
+                    && paths.iter().any(|path| possible_still(path)),
+            );
+        }
+    };
+    for name in ["clear-thumbnail-selection", "slideshow"] {
+        if let Some(action) = window.lookup_action(name) {
+            let update = update.clone();
+            action.connect_notify_local(Some("state"), move |_, _| update());
+        }
+    }
+    update();
     let owner = window.downgrade();
     let view = view.clone();
     let undo = undo.clone();
@@ -30,7 +50,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         }
         let dialog = adw::MessageDialog::new(
             Some(&window),
-            Some("Convert Selected Images"),
+            Some("Batch Convert"),
             Some(&format!(
                 "{} marked files. Unsupported and animated media are skipped.",
                 paths.len()
@@ -104,6 +124,15 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         dialog.present();
     });
     window.add_action(&action);
+}
+
+fn possible_still(path: &Path) -> bool {
+    pivra::discovery::supported_photo(path)
+        && !path.extension().is_some_and(|ext| {
+            ["gif", "apng", "dng"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -211,7 +240,7 @@ fn convert(
     options: Options,
     cancel: &gio::Cancellable,
 ) -> io::Result<Option<()>> {
-    if !pivra::discovery::supported_photo(source) || crate::image_view::animated_source(source) {
+    if !possible_still(source) || crate::image_view::animated_source(source) {
         return Ok(None);
     }
     let context = glib::MainContext::new();

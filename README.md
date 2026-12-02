@@ -72,7 +72,8 @@ adds image comparison, thumbnail multi-selection, grouped file operations
 and Undo, sorting, clipboard actions, video speed control and frame export.
 Copy To and Move To offer an explicit Overwrite choice for existing files.
 The second development batch adds still-image rotation, mirroring, crop,
-resize and new-file PNG/JPEG export, plus batch conversion. It also adds video
+resize, confirmed Save and new-file PNG/JPEG export, plus batch conversion in
+the marked-thumbnail menu. It also adds video
 A–B loops, recent media, favorite folders, editable shortcuts, slideshow
 shuffle and transition duration, and touchpad pinch zoom.
 
@@ -82,6 +83,8 @@ shuffle and transition duration, and touchpad pinch zoom.
 | Ctrl+C | Copy selected files to the desktop clipboard |
 | Ctrl+Z | Undo the latest reversible file operation |
 | S | Save the current video frame as PNG beside the video |
+| Ctrl+S | Confirm saving edits over the original PNG or JPEG |
+| Ctrl+Shift+S | Save the edited image under a new filename |
 | R / Shift+R | Rotate the current still image clockwise / counterclockwise |
 | A / B | Set the current video's A–B loop endpoints |
 

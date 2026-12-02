@@ -1,14 +1,9 @@
 //! Native context menu for operations on marked thumbnails.
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, glib};
 
 pub(super) fn install(window: &adw::ApplicationWindow, strip: &gtk::ScrolledWindow) {
-    let model = gio::Menu::new();
-    model.append(Some("Batch Convert…"), Some("win.convert-selected-images"));
-    model.append(
-        Some("Clear Selection"),
-        Some("win.clear-thumbnail-selection"),
-    );
+    let model = crate::image_view::thumbnail_overlay::selection_actions();
     let menu = gtk::PopoverMenu::from_model(Some(&model));
     menu.set_widget_name("thumbnail-selection-menu");
     menu.set_has_arrow(false);

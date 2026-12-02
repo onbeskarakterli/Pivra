@@ -2056,13 +2056,40 @@ pub(super) fn multi_selection(app: &adw::Application) {
     }
     if std::env::args().any(|arg| arg == "--check-sorting") {
         let action = window.lookup_action("media-sort").unwrap();
-        let sort = |order: &str| action.activate(Some(&order.to_variant()));
         let navigate = |name: &str| window.lookup_action(name).unwrap().activate(None);
         let filter = widget(&window, "thumbnail-media-filter")
             .downcast::<gtk::DropDown>()
             .unwrap();
         filter.set_selected(1);
-        sort("name-desc");
+        let controls = widget(&window, "thumbnail-controls");
+        let sorting = widget(&window, "thumbnail-sort")
+            .downcast::<gtk::MenuButton>()
+            .unwrap();
+        let selection = widget(&window, "thumbnail-selection-actions");
+        assert!(controls.has_css_class("pivra-thumbnail-controls"));
+        assert!(sorting.is_mapped() && sorting.width() <= 56);
+        assert!(selection.is_mapped() && selection.has_css_class("pivra-thumbnail-marked"));
+        sorting.popup();
+        let menu = sorting.popover().unwrap();
+        wait("compact sorting popover opens", || menu.is_mapped());
+        let label = widgets(menu.upcast_ref())
+            .into_iter()
+            .find(|widget| {
+                widget
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == "Name (Z–A)")
+            })
+            .unwrap();
+        let mut row = label.parent().unwrap();
+        while row.type_().name() != "GtkModelButton" {
+            row = row.parent().unwrap();
+        }
+        assert!(row.activate());
+        wait("compact menu changes the shared sort action", || {
+            action
+                .state()
+                .is_some_and(|state| state.str() == Some("name-desc"))
+        });
         assert!(selected(&window, "3-photo.png") && count.text() == "2 selected");
         assert_eq!(
             CONTROLLED_LOADS.load(std::sync::atomic::Ordering::SeqCst),

@@ -1,0 +1,42 @@
+//! Menus for the strip's compact control row. Reuse the window actions.
+use gtk::{gio, prelude::*};
+
+pub(crate) fn selection_actions() -> gio::Menu {
+    let menu = gio::Menu::new();
+    menu.append(Some("Batch Convert…"), Some("win.convert-selected-images"));
+    menu.append(
+        Some("Clear Selection"),
+        Some("win.clear-thumbnail-selection"),
+    );
+    menu
+}
+
+pub(super) fn sort_button() -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    for (id, label) in pivra::media_sort::Order::OPTIONS {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some("win.media-sort"), Some(&id.to_variant()));
+        menu.append_item(&item);
+    }
+    gtk::MenuButton::builder()
+        .name("thumbnail-sort")
+        .icon_name("view-sort-ascending-symbolic")
+        .tooltip_text("Sort Thumbnails")
+        .menu_model(&menu)
+        .build()
+}
+
+pub(super) fn selection_button(count: &gtk::Label) -> gtk::MenuButton {
+    let button = gtk::MenuButton::builder()
+        .name("thumbnail-selection-actions")
+        .icon_name("selection-mode-symbolic")
+        .tooltip_text("Actions for Marked Thumbnails")
+        .menu_model(&selection_actions())
+        .build();
+    button.add_css_class("pivra-thumbnail-marked");
+    count
+        .bind_property("visible", &button, "visible")
+        .sync_create()
+        .build();
+    button
+}

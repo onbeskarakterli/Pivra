@@ -15,9 +15,11 @@ fn install_css(display: &gtk::gdk::Display) {
         let css=gtk::CssProvider::new();
         css.load_from_string("\
             .pivra-thumbnail-panel { background-color: alpha(@window_bg_color, 0.50); border-radius: 0; border-top: 1px solid alpha(white, 0.22); padding: 8px; }\n\
-            .pivra-thumbnail-toggle { background-image: none; background-color: alpha(@window_bg_color, 0.50); border-radius: 10px 10px 0 0; border: 1px solid alpha(white, 0.22); border-bottom: 0; box-shadow: none; padding: 3px 16px; min-width: 112px; min-height: 24px; }\n\
-            .pivra-thumbnail-pin { background-image: none; background-color: alpha(@window_bg_color, 0.50); border-radius: 10px 10px 0 0; border: 1px solid alpha(white, 0.22); border-bottom: 0; box-shadow: none; padding: 3px 8px; min-height: 24px; }\n\
-            .pivra-thumbnail-pin.pivra-pinned { background-color: alpha(@accent_bg_color, 0.85); color: @accent_fg_color; border-color: alpha(@accent_color, 0.95); }\n\
+            .pivra-thumbnail-controls { background-color: alpha(@window_bg_color, 0.50); border-radius: 6px 6px 0 0; padding: 2px 6px; }\n\
+            .pivra-thumbnail-controls > button, .pivra-thumbnail-controls > menubutton > button, .pivra-thumbnail-controls > dropdown > button { background: transparent; border: 0; border-radius: 4px; padding: 2px 6px; min-height: 26px; min-width: 24px; box-shadow: none; }\n\
+            .pivra-thumbnail-controls > button:hover, .pivra-thumbnail-controls > menubutton > button:hover, .pivra-thumbnail-controls > dropdown > button:hover { background-color: alpha(currentColor, 0.10); }\n\
+            .pivra-thumbnail-controls > button:active, .pivra-thumbnail-controls > menubutton > button:active, .pivra-thumbnail-controls > dropdown > button:active { background-color: alpha(currentColor, 0.18); }\n\
+            .pivra-thumbnail-controls > button.pivra-pinned, .pivra-thumbnail-controls > menubutton.pivra-thumbnail-marked > button, .pivra-thumbnail-controls > .pivra-thumbnail-mark-count { color: @accent_color; }\n\
             .pivra-thumbnail-cell { background-image: none; background-color: transparent; padding: 0; min-width: 0; min-height: 0; border: none; border-radius: 0; box-shadow: none; }\n\
             .pivra-thumbnail-cell.selected { box-shadow: none; }\n\
             .pivra-thumbnail-selection { background: transparent; border: 0; padding: 0; box-shadow: none; }\n\
@@ -46,6 +48,9 @@ pub(crate) fn cell(child: &impl IsA<gtk::Widget>, selected: bool) -> gtk::Frame 
     frame.set_child(Some(&content));
     frame
 }
+#[path = "thumbnail_controls.rs"]
+mod row;
+pub(crate) use row::selection_actions;
 #[path = "thumbnail_strip.rs"]
 #[allow(dead_code)] // Standalone ImageView probes exercise only subsets of window integration.
 mod strip;
@@ -107,8 +112,9 @@ pub(crate) fn install(
         .build();
     pin.add_css_class("pivra-thumbnail-pin");
     pin.set_active(false);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     controls.set_widget_name("thumbnail-controls");
+    controls.add_css_class("pivra-thumbnail-controls");
     controls.set_halign(gtk::Align::Center);
     controls.set_valign(gtk::Align::End);
     controls.append(&button);
@@ -131,7 +137,12 @@ pub(crate) fn install(
     filter.set_widget_name("thumbnail-media-filter");
     filter.set_tooltip_text(Some("Thumbnail media filter"));
     filter.set_enable_search(false);
-    controls.prepend(thumbnails.selection_label());
+    let mark_count = thumbnails.selection_label();
+    mark_count.add_css_class("pivra-thumbnail-mark-count");
+    let selection = row::selection_button(mark_count);
+    controls.prepend(&selection);
+    controls.prepend(mark_count);
+    controls.prepend(&row::sort_button());
     controls.prepend(&filter);
     let filtered = thumbnails.clone();
     filter.connect_selected_notify(move |filter| {

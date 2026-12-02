@@ -1097,6 +1097,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         media_sort_action::install(&window, &title, context.clone(), &view);
         batch_operations::install_transfers(&window, context.clone(), &view, &undo);
         compare_view::install(&window, &pages, &view, undo.clone());
+        groups.prepend(&image_edit::header_controls(&window));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak_window = window.downgrade();

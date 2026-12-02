@@ -969,6 +969,15 @@ impl ImageView {
         }
         gpu_video::trace_binding(c"video-retire-end");
     }
+    fn set_edit_ready(window: &adw::ApplicationWindow, ready: bool) {
+        if let Some(action) = window
+            .lookup_action("image-edit-ready")
+            .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_state(&ready.to_variant());
+        }
+    }
+
     fn prepare(&self, message: &str, cancel: bool) {
         self.minimap.hide();
         self.information.select(None);
@@ -988,6 +997,9 @@ impl ImageView {
             state.queue = state.neighbors.clone().into();
         }
         self.requested.borrow_mut().take();
+        if let Some(window) = self.window.upgrade() {
+            Self::set_edit_ready(&window, false);
+        }
         self.transform.borrow_mut().reset();
         self.mode_action.set_enabled(false);
         self.texture.borrow_mut().take();
@@ -1241,6 +1253,9 @@ impl ImageView {
         self.loading_spinner
             .set_visible(self.texture.borrow().is_some());
         self.phase.set(Phase::FullLoading);
+        if let Some(window) = self.window.upgrade() {
+            Self::set_edit_ready(&window, false);
+        }
         {
             let mut state = self.prefetch.borrow_mut();
             state.current_path = Some(path.clone());
@@ -1357,6 +1372,13 @@ impl ImageView {
                             trace.ready(&ready_path);
                         }
                         status.set_visible(false);
+                        Self::set_edit_ready(
+                            &window,
+                            !animated_source(&ready_path)
+                                && ready_path
+                                    .extension()
+                                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("dng")),
+                        );
                         presentation::remember(&window, &ready_path);
                         animation::start(
                             animation_path,

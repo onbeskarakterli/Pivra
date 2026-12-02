@@ -38,13 +38,21 @@ pub(super) fn run(app: &adw::Application) {
     wait("source image shown", || {
         owner.is_active() && size() == Some((64, 32))
     });
+    let header = named("image-edit-header");
+    assert!(header.is_mapped());
+    assert!(widgets(&header).iter().any(|widget| {
+        widget.downcast_ref::<gtk::Button>().is_some_and(|button| {
+            button.tooltip_text().as_deref() == Some("Rotate Clockwise")
+                && button.action_name().as_deref() == Some("win.transform-image")
+        })
+    }));
     development_features::native_key("r");
     wait("R rotates image", || size() == Some((32, 64)));
     development_features::native_key("shift+r");
     wait("Shift+R reverses rotation", || size() == Some((64, 32)));
 
     action("crop-image").activate(None);
-    assert!(layer.is_visible());
+    assert!(layer.is_visible() && !header.is_sensitive());
     named("crop-aspect")
         .downcast::<gtk::DropDown>()
         .unwrap()

@@ -10,6 +10,9 @@ mod batch;
 #[path = "image_edit/crop.rs"]
 mod crop;
 
+#[path = "image_edit/header.rs"]
+mod header;
+pub(super) use header::install as header_controls;
 #[path = "image_edit/resize.rs"]
 mod resize;
 #[path = "image_edit/save.rs"]
@@ -43,6 +46,7 @@ pub(super) fn install(
     view: &ImageView,
     undo: &std::rc::Rc<super::undo::Undo>,
 ) {
+    header::install_state(window);
     batch::install(window, view, undo);
     crop::install(window, view);
     resize::install(window, view, undo);

@@ -21,6 +21,16 @@ pub(super) fn launch(input: Option<OpenedFile>) -> glib::ExitCode {
         // Desktop Exec launches remain independent; GIO delivers files via open.
         .flags(gio::ApplicationFlags::NON_UNIQUE | gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+    let quit = gio::SimpleAction::new("quit", None);
+    let application = app.downgrade();
+    quit.connect_activate(move |_, _| {
+        if let Some(app) = application.upgrade() {
+            for window in app.windows() {
+                window.close();
+            }
+        }
+    });
+    app.add_action(&quit);
     let settings = Settings::default();
     let open_settings = settings.clone();
     app.connect_activate(move |app| match &input {

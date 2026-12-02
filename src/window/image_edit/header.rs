@@ -103,7 +103,9 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
                 .unwrap_or(false);
             group.set_visible(ready && !super::super::slideshow::active(&window));
             group.set_sensitive(
-                !super::crop::active(&window)
+                !super::session::state(&window, "file-operation-busy")
+                    && !super::session::state(&window, super::session::BUSY)
+                    && !super::crop::active(&window)
                     && !window
                         .lookup_action("close-comparison")
                         .is_some_and(|action| action.is_enabled()),
@@ -112,6 +114,8 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
     };
     for (name, property) in [
         ("image-edit-ready", "state"),
+        (super::session::BUSY, "state"),
+        ("file-operation-busy", "state"),
         ("slideshow", "state"),
         ("cancel-image-crop", "enabled"),
         ("close-comparison", "enabled"),

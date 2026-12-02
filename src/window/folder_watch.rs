@@ -200,7 +200,13 @@ impl FolderWatch {
                     // A periodic fallback scan must not cancel thumbnail work
                     // when the directory's media catalog is unchanged.
                     let mut items = report.collection.items().to_vec();
-                    if context.order != pivra::media_sort::Order::default() {
+                    let dirty = super::image_edit::session::state(&window, super::image_edit::session::DIRTY);
+                    let preserve_edit = dirty && context.collection.current().is_some_and(|item| {
+                        if items.iter().any(|entry| entry.path() == item.path()) { return false; }
+                        items.push(item.clone());
+                        true
+                    });
+                    if preserve_edit || context.order != pivra::media_sort::Order::default() {
                         context.order.sort(&mut items);
                     }
                     let catalog_changed = context.collection.items().iter().map(|item| item.path())
@@ -231,7 +237,9 @@ impl FolderWatch {
                 }
                 Err(error) => {
                     eprintln!("{APP_NAME}: folder scan failed: {error}");
-                    if state.initialized.get() {
+                    let can_reset = state.initialized.get()
+                        && !super::image_edit::session::state(&window, super::image_edit::session::DIRTY);
+                    if can_reset {
                         context.collection.replace_preserving(vec![]);
                     }
                     context.suffix = Some("folder scan failed".into());
@@ -240,7 +248,7 @@ impl FolderWatch {
                     // Revalidate the reconciled catalog: rebuilding the model may
                     // cancel an older metadata epoch (e.g. replace + delete).
                     state.view.invalidate_thumbnails();
-                    if state.initialized.get() {
+                    if can_reset {
                         state.view.show_message("Folder unavailable. Media cannot be accessed.");
                     }
                     if let Some(banner) = state.banner.upgrade() { banner.set_reveal_child(false); }

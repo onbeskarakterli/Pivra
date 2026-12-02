@@ -25,6 +25,11 @@ pub(super) fn install(
     let weak_window = window.downgrade();
     let selected = view.clone();
     action.connect_activate(move |action, _| {
+        if let Some(window) = weak_window.upgrade()
+            && super::image_edit::session::guard(&window, "rename-media", None)
+        {
+            return;
+        }
         if selected.marked_thumbnails().len() > 1 {
             if let Some(window) = weak_window.upgrade()
                 && let Some(batch) = window.lookup_action("batch-rename")

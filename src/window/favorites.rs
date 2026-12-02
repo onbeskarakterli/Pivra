@@ -105,7 +105,16 @@ impl OpenFolder {
                     "open-file",
                     Some(&gio::File::for_path(path).uri().to_variant()),
                 ),
-                Ok(Ok(None)) => owner.show_empty(&window, &folder),
+                Ok(Ok(None)) => {
+                    let target = gio::File::for_path(&folder).uri().to_variant();
+                    if !super::image_edit::session::guard(
+                        &window,
+                        "show-empty-favorite",
+                        Some(&target),
+                    ) {
+                        owner.show_empty(&window, &folder);
+                    }
+                }
                 Ok(Err(error)) => owner
                     .undo
                     .notify(&format!("Could not open favorite folder · {error}")),
@@ -171,6 +180,20 @@ pub(super) fn install(
     button.set_widget_name("favorite-folders-button");
     let popover = gtk::Popover::new();
     let owner = state.clone();
+    let empty = gio::SimpleAction::new("show-empty-favorite", Some(glib::VariantTy::STRING));
+    let state_for_empty = Rc::downgrade(&state);
+    empty.connect_activate(move |_, value| {
+        if let Some(state) = state_for_empty.upgrade()
+            && let Some(window) = state.window.upgrade()
+            && let Some(folder) = value
+                .and_then(|value| value.str())
+                .and_then(|uri| gio::File::for_uri(uri).path())
+            && !super::image_edit::session::guard(&window, "show-empty-favorite", value)
+        {
+            state.show_empty(&window, &folder);
+        }
+    });
+    window.add_action(&empty);
     popover.connect_show(move |popover| rebuild(&owner, popover));
     button.set_popover(Some(&popover));
     let owner = Rc::downgrade(&state);

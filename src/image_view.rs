@@ -77,6 +77,8 @@ pub(super) struct ImageView {
     zoom_wheel: Rc<Cell<bool>>,
     requested: Rc<RefCell<Option<PathBuf>>>,
     decoded_key: Rc<RefCell<Option<pivra::image_cache::FileKey>>>,
+    edit_revision: Rc<Cell<u64>>,
+    saved_edit: Rc<Cell<pivra::image_edit::Edit>>,
     prefetch: Rc<RefCell<preload::State>>,
     phase: Rc<Cell<Phase>>,
     animation_generation: Rc<Cell<u64>>,
@@ -393,6 +395,8 @@ impl ImageView {
             phase,
             requested: Rc::default(),
             decoded_key: Rc::default(),
+            edit_revision: Rc::default(),
+            saved_edit: Rc::default(),
             filter,
             zoom_wheel,
             transform,
@@ -612,6 +616,13 @@ impl ImageView {
     pub(super) fn can_edit_image(&self) -> bool {
         self.phase.get() == Phase::FullReady
             && self.picture.is_mapped()
+            && !self
+                .window
+                .upgrade()
+                .and_then(|window| window.lookup_action("file-operation-busy"))
+                .and_then(|action| action.state())
+                .and_then(|state| state.get::<bool>())
+                .unwrap_or_default()
             && self.video_stream.borrow().is_none()
             && self.texture.borrow().is_some()
             && self.requested.borrow().as_ref().is_some_and(|path| {
@@ -636,7 +647,9 @@ impl ImageView {
     pub(super) fn edit_image(&self, op: pivra::image_edit::Operation) {
         if let Some((texture, previous)) = self.edit_source() {
             let edit = previous.apply(op, (texture.width(), texture.height()));
-            self.present_edit(&texture, edit, |center| op.map_center(center));
+            if edit != previous {
+                self.present_edit(&texture, edit, |center| op.map_center(center));
+            }
         }
     }
 
@@ -685,6 +698,48 @@ impl ImageView {
         self.decoded_key.borrow().clone()
     }
 
+    #[allow(dead_code, reason = "Standalone view probes omit image saving")]
+    pub(super) fn edit_revision(&self) -> u64 {
+        self.edit_revision.get()
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image saving")]
+    pub(super) fn mark_edit_saved(&self, revision: u64, edit: pivra::image_edit::Edit) -> bool {
+        if self.edit_revision.get() != revision {
+            return false;
+        }
+        self.saved_edit.set(edit);
+        self.set_edit_dirty(false);
+        true
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Standalone view probes omit window editing actions"
+    )]
+    pub(super) fn discard_edits(&self) {
+        self.saved_edit.set(Default::default());
+        self.edit_image(pivra::image_edit::Operation::Reset);
+        self.set_edit_dirty(false);
+    }
+
+    fn set_edit_dirty(&self, dirty: bool) {
+        if let Some(window) = self.window.upgrade()
+            && let Some(action) = window
+                .lookup_action("image-edit-dirty")
+                .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_state(&dirty.to_variant());
+        }
+    }
+
+    fn reset_edit_tracking(&self) {
+        self.edit_revision
+            .set(self.edit_revision.get().wrapping_add(1));
+        self.saved_edit.set(Default::default());
+        self.set_edit_dirty(false);
+    }
+
     fn present_edit(
         &self,
         texture: &gtk::gdk::Texture,
@@ -714,9 +769,12 @@ impl ImageView {
             self.filter.clone(),
         );
         paintable.set_edit(edit);
+        self.edit_revision
+            .set(self.edit_revision.get().wrapping_add(1));
         self.picture.set_overflow(gtk::Overflow::Hidden);
         self.picture.set_content_fit(gtk::ContentFit::Fill);
         self.picture.set_paintable(Some(&paintable));
+        self.set_edit_dirty(edit != self.saved_edit.get());
     }
 
     #[allow(dead_code)] // Some standalone view probes never display a non-image selection.
@@ -1005,6 +1063,7 @@ impl ImageView {
         }
         self.requested.borrow_mut().take();
         self.decoded_key.borrow_mut().take();
+        self.reset_edit_tracking();
         if let Some(window) = self.window.upgrade() {
             Self::set_edit_ready(&window, false);
         }
@@ -1272,6 +1331,7 @@ impl ImageView {
 
         self.requested.replace(Some(path.clone()));
         self.decoded_key.borrow_mut().take();
+        self.reset_edit_tracking();
         let decoded_key = self.decoded_key.clone();
         self.mode_action.set_enabled(true);
         let window = self.window.clone();

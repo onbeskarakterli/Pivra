@@ -106,6 +106,7 @@ pub(super) struct Undo {
     history: RefCell<History>,
     busy: Cell<bool>,
     action: gio::SimpleAction,
+    file_busy: gio::SimpleAction,
     window: glib::WeakRef<adw::ApplicationWindow>,
     overlay: glib::WeakRef<adw::ToastOverlay>,
     current_toast: Rc<RefCell<Option<adw::Toast>>>,
@@ -129,10 +130,15 @@ impl Undo {
     ) -> Rc<Self> {
         let action = gio::SimpleAction::new("undo", None);
         action.set_enabled(false);
+        let file_busy =
+            gio::SimpleAction::new_stateful("file-operation-busy", None, &false.to_variant());
+        file_busy.set_enabled(false);
+        window.add_action(&file_busy);
         let manager = Rc::new(Self {
             history: RefCell::default(),
             busy: Cell::new(false),
             action: action.clone(),
+            file_busy,
             window: window.downgrade(),
             overlay: overlay.downgrade(),
             current_toast,
@@ -149,10 +155,21 @@ impl Undo {
             }
         });
         window.add_action(&action);
+        let receipt = gio::SimpleAction::new("undo-image-guarded", Some(glib::VariantTy::UINT64));
+        let weak = Rc::downgrade(&manager);
+        receipt.connect_activate(move |_, value| {
+            if let (Some(manager), Some(id)) =
+                (weak.upgrade(), value.and_then(|value| value.get::<u64>()))
+            {
+                manager.request(Some(id));
+            }
+        });
+        window.add_action(&receipt);
         manager
     }
 
     fn update_action(&self) {
+        self.file_busy.set_state(&self.busy.get().to_variant());
         self.action
             .set_enabled(!self.busy.get() && self.history.borrow().latest(None).is_some());
     }
@@ -195,9 +212,18 @@ impl Undo {
 
     fn request(self: &Rc<Self>, requested: Option<u64>) {
         let latest = self.history.borrow().latest(requested);
-        let Some((_, operation)) = latest else {
+        let Some((id, operation)) = latest else {
             return;
         };
+        if let Some(window) = self.window.upgrade()
+            && super::image_edit::session::guard(
+                &window,
+                "undo-image-guarded",
+                Some(&id.to_variant()),
+            )
+        {
+            return;
+        }
         let Some(permit) = self.begin() else {
             return;
         };

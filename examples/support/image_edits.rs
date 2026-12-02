@@ -87,9 +87,36 @@ pub(super) fn run(app: &adw::Application) {
     assert_eq!(size(), Some((32, 32)));
     assert!(!layer.is_visible());
     assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(
+        owner
+            .title()
+            .is_some_and(|title| title.contains("photo.png *"))
+    );
+    let decision = || {
+        wait("unsaved-changes dialog is visible", || {
+            gtk::Window::list_toplevels().iter().any(|dialog| {
+                dialog.is_visible() && dialog.widget_name() == "unsaved-image-changes"
+            })
+        });
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|dialog| dialog.is_visible() && dialog.widget_name() == "unsaved-image-changes")
+            .and_downcast::<adw::MessageDialog>()
+            .unwrap()
+    };
+    owner.close();
+    decision().response("cancel");
+    assert!(owner.is_visible());
+    assert_eq!(size(), Some((32, 32)));
     development_features::open_uri(&owner, &other);
+    decision().response("cancel");
+    assert_eq!(size(), Some((32, 32)));
+    development_features::open_uri(&owner, &other);
+    decision().response("discard");
     wait("navigation resets temporary crop", || {
-        size() == Some((64, 32))
+        selected(&owner, "other.png")
+            && size() == Some((64, 32))
+            && action("save-image-as").is_enabled()
     });
     action("resize-image").activate(None);
     let dialog = gtk::Window::list_toplevels()
@@ -114,7 +141,8 @@ pub(super) fn run(app: &adw::Application) {
     assert_eq!(size(), Some((64, 32)));
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     action("transform-image").activate(Some(&"clockwise".to_variant()));
-    action("save-image").activate(None);
+    development_features::open_uri(&owner, &source);
+    decision().response("save");
     let confirm = gtk::Window::list_toplevels()
         .into_iter()
         .filter_map(|dialog| dialog.downcast::<adw::MessageDialog>().ok())
@@ -132,9 +160,10 @@ pub(super) fn run(app: &adw::Application) {
                 .is_ok_and(|image| (image.width(), image.height()) == (32, 64))
         },
     );
-    wait("original save publishes and refreshes the viewer", || {
-        size() == Some((64, 32))
-    });
+    wait(
+        "successful original save resumes the requested navigation",
+        || selected(&owner, "photo.png") && action("save-image-as").is_enabled(),
+    );
     owner.close();
     eprintln!(
         "PASS image orientation actions, crop ratio, Escape, Apply, unchanged source, resize controls/cancel and navigation reset"

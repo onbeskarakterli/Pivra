@@ -216,6 +216,7 @@ pub(super) fn install_transfers(
             let Some(window) = weak.upgrade() else {
                 return;
             };
+            if moving && super::image_edit::session::guard(&window, name, None) { return; }
             let mut paths = view.marked_thumbnails();
             if paths.is_empty() {
                 let context = context.borrow();

@@ -17,6 +17,8 @@ pub(super) use header::install as header_controls;
 mod resize;
 #[path = "image_edit/save.rs"]
 mod save;
+#[path = "image_edit/session.rs"]
+pub(super) mod session;
 pub(super) const BATCH: &str = batch::ACTION;
 pub(super) const CROP: &str = crop::OPEN;
 pub(super) const RESIZE: &str = resize::ACTION;
@@ -48,8 +50,11 @@ pub(super) fn install(
     window: &adw::ApplicationWindow,
     view: &ImageView,
     undo: &std::rc::Rc<super::undo::Undo>,
+    title: &adw::WindowTitle,
+    context: std::rc::Rc<std::cell::RefCell<super::FileContext>>,
 ) {
     header::install_state(window);
+    session::install(window, view, undo, title, context);
     batch::install(window, view, undo);
     crop::install(window, view);
     resize::install(window, view, undo);
@@ -58,10 +63,11 @@ pub(super) fn install(
     let weak = window.downgrade();
     let view = view.clone();
     action.connect_activate(move |_, target| {
-        if weak
-            .upgrade()
-            .is_none_or(|window| super::slideshow::active(&window) || crop::active(&window))
-        {
+        if weak.upgrade().is_none_or(|window| {
+            super::slideshow::active(&window)
+                || crop::active(&window)
+                || session::state(&window, session::BUSY)
+        }) {
             return;
         }
         let op = match target.and_then(|value| value.str()) {

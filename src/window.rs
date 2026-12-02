@@ -348,6 +348,14 @@ fn update_title(window: &adw::ApplicationWindow, title: &adw::WindowTitle, conte
     context_menu::selection_changed(window, context.collection.current().map(|item| item.path()));
     empty_state::update(window, context.collection.current().is_some());
     update_navigation_actions(window, context);
+    update_title_text(window, title, context);
+}
+
+fn update_title_text(
+    window: &adw::ApplicationWindow,
+    title: &adw::WindowTitle,
+    context: &FileContext,
+) {
     let Some(selected) = context.collection.current() else {
         window.set_title(Some(APP_NAME));
         title.set_title(APP_NAME);
@@ -364,8 +372,13 @@ fn update_title(window: &adw::ApplicationWindow, title: &adw::WindowTitle, conte
         .as_ref()
         .map(|s| format!(" ({s})"))
         .unwrap_or_default();
-    window.set_title(Some(&format!("{name} — {APP_NAME}{suffix}")));
-    title.set_title(&name);
+    let marked = if image_edit::session::state(window, image_edit::session::DIRTY) {
+        format!("{name} *")
+    } else {
+        name.into_owned()
+    };
+    window.set_title(Some(&format!("{marked} — {APP_NAME}{suffix}")));
+    title.set_title(&marked);
     if selected.kind() == MediaKind::Image {
         let selected_index = context.collection.selected_index().unwrap_or(0);
         let mut photo_number = 0;
@@ -629,6 +642,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         .default_height(settings.window_height)
         .content(&content)
         .build();
+    image_edit::session::before_close(&window);
     pivra::settings::window_state::install(&window, settings);
     {
         let context = Rc::new(RefCell::new(FileContext {
@@ -820,6 +834,23 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         let select_title = title.clone();
         let select_banner = banner.clone();
         let select_window = window.downgrade();
+        let clicked = select_context.clone();
+        let owner = window.downgrade();
+        view.on_thumbnail_select(move |index| {
+            let path = clicked
+                .borrow()
+                .collection
+                .items()
+                .get(index)
+                .map(|item| gio::File::for_path(item.path()).uri());
+            if let (Some(window), Some(path)) = (owner.upgrade(), path)
+                && let Some(select) = window.lookup_action("select-thumbnail-media")
+            {
+                select.activate(Some(&path.to_variant()));
+            }
+        });
+        let select =
+            gio::SimpleAction::new("select-thumbnail-media", Some(glib::VariantTy::STRING));
         let teardown_view = view.clone();
         window.connect_destroy(move |_| teardown_view.clear_thumbnail_select());
         let close_view = view.clone();
@@ -827,10 +858,16 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             close_view.clear_thumbnail_select();
             glib::Propagation::Proceed
         });
-        view.on_thumbnail_select(move |index| {
+        select.connect_activate(move |_, value| {
+            let Some(uri) = value.and_then(|uri| uri.str()) else {
+                return;
+            };
+            let Some(path) = gio::File::for_uri(uri).path() else {
+                return;
+            };
             let diagnose = std::env::var_os("PIVRA_TRACE_CLICKS").is_some_and(|value| value == "1");
             if diagnose {
-                eprintln!("[pivra-click] window-received index={index}");
+                eprintln!("[pivra-click] window-received uri={uri}");
             }
             let Some(window) = select_window.upgrade() else {
                 if diagnose {
@@ -838,6 +875,24 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                 }
                 return;
             };
+            let index = {
+                let context = select_context.borrow();
+                let Some(index) = context
+                    .collection
+                    .items()
+                    .iter()
+                    .position(|item| item.path() == path)
+                else {
+                    return;
+                };
+                if context.collection.selected_index() == Some(index) {
+                    return;
+                }
+                index
+            };
+            if image_edit::session::guard(&window, "select-thumbnail-media", value) {
+                return;
+            }
             let mut context = select_context.borrow_mut();
             if context.collection.selected_index() == Some(index) {
                 if diagnose {
@@ -855,6 +910,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                 display_selected(&select_view, &context);
             }
         });
+        window.add_action(&select);
         view.install_thumbnail_selection(&window);
         install_navigation_arrows(view.widget());
         let current_toast = Rc::new(RefCell::new(None::<adw::Toast>));
@@ -928,6 +984,9 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                     );
                     return;
                 }
+                if image_edit::session::guard(&window, name, None) {
+                    return;
+                }
                 let mut context = context.borrow_mut();
                 let changed = if forward {
                     context.collection.select_next()
@@ -955,6 +1014,11 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         let trash_undo = undo.clone();
         let watches = folder_watch.clone();
         delete.connect_activate(move |_, _| {
+            if let Some(window) = trash_window.upgrade()
+                && image_edit::session::guard(&window, "trash-selected", None)
+            {
+                return;
+            }
             let marked = trash_view.marked_thumbnails();
             if marked.len() > 1 {
                 if let Some(window) = trash_window.upgrade() {
@@ -1093,7 +1157,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             current_toast.clone(),
         );
         clipboard::install(&window, context.clone(), &view, &undo);
-        image_edit::install(&window, &view, &undo);
+        image_edit::install(&window, &view, &undo, &title, context.clone());
         media_sort_action::install(&window, &title, context.clone(), &view);
         batch_operations::install_transfers(&window, context.clone(), &view, &undo);
         compare_view::install(&window, &pages, &view, undo.clone());
@@ -1264,7 +1328,13 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         let refresh_context = context.clone();
         let refresh_view = view.clone();
         let refresh_banner = banner.clone();
+        let owner = window.downgrade();
         reload.connect_activate(move |_, _| {
+            if let Some(window) = owner.upgrade()
+                && image_edit::session::guard(&window, "reload-media", None)
+            {
+                return;
+            }
             let context = refresh_context.borrow();
             let Some(item) = context.collection.current() else {
                 return;
@@ -1325,6 +1395,9 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                 };
                 opened
             };
+            if image_edit::session::guard(&window, "open-file", value) {
+                return;
+            }
             if let Some(parent) = file.path().and_then(|p| p.parent().map(|p| p.to_owned())) {
                 let _timing = pivra::performance::Span::new("open_file_save_folder_ui");
                 save_last_open_folder(&parent);

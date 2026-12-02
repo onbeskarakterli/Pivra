@@ -166,6 +166,9 @@ impl Session {
         let Some(window) = self.window.upgrade().filter(|w| w.is_visible()) else {
             return;
         };
+        if super::image_edit::session::guard(&window, "slideshow", None) {
+            return;
+        }
         self.running.set(true);
         self.shuffle.replace(Shuffle::default());
         self.failed.borrow_mut().clear();

@@ -166,6 +166,9 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         let Some(window) = window_weak.upgrade() else {
             return;
         };
+        if super::image_edit::session::guard(&window, "batch-rename", None) {
+            return;
+        }
         let paths = view.marked_thumbnails();
         if paths.len() < 2 {
             return;

@@ -63,7 +63,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
     }
     let discard = gio::SimpleAction::new(DISCARD, None);
     let source = view.clone();
-    discard.connect_activate(move |_, _| source.edit_image(pivra::image_edit::Operation::Reset));
+    discard.connect_activate(move |_, _| source.discard_edits());
     window.add_action(&discard);
     let reload = gio::SimpleAction::new("reload-saved-image", None);
     let saved_view = view.clone();
@@ -80,6 +80,44 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         }
     });
     window.add_action(&reload);
+    let weak = window.downgrade();
+    let update = move || {
+        use super::session::{BUSY, DIRTY, state};
+        let Some(window) = weak.upgrade() else { return };
+        let available = state(&window, "image-edit-ready")
+            && !state(&window, BUSY)
+            && !state(&window, "file-operation-busy")
+            && !super::crop::active(&window)
+            && !super::super::slideshow::active(&window);
+        let dirty = state(&window, DIRTY);
+        for (name, enabled) in [
+            (ACTION, available),
+            (SAVE, available && dirty),
+            (SAVE_AS, available),
+            (DISCARD, available && dirty),
+        ] {
+            if let Some(action) = window
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                action.set_enabled(enabled);
+            }
+        }
+    };
+    for (name, property) in [
+        ("image-edit-ready", "state"),
+        (super::session::BUSY, "state"),
+        ("file-operation-busy", "state"),
+        (super::session::DIRTY, "state"),
+        ("slideshow", "state"),
+        ("cancel-image-crop", "enabled"),
+    ] {
+        if let Some(action) = window.lookup_action(name) {
+            let update = update.clone();
+            action.connect_notify_local(Some(property), move |_, _| update());
+        }
+    }
+    update();
 }
 
 pub(super) fn request(
@@ -89,7 +127,13 @@ pub(super) fn request(
     mut kind: Kind,
     finished: Finished,
 ) {
-    if super::crop::active(window) || super::super::slideshow::active(window) {
+    use super::session::{BUSY, DIRTY, set, state};
+    if state(window, BUSY) || super::crop::active(window) || super::super::slideshow::active(window)
+    {
+        finished(false);
+        return;
+    }
+    if kind == Kind::Save && !state(window, DIRTY) {
         finished(false);
         return;
     }
@@ -102,6 +146,21 @@ pub(super) fn request(
         finished(false);
         return;
     }
+    set(window, BUSY, true);
+    let owner = window.downgrade();
+    let verified_key = view.edit_key();
+    let view = view.clone();
+    let revision = view.edit_revision();
+    let finished: Finished = Box::new(move |success| {
+        let current = if let Some(window) = owner.upgrade() {
+            let current = success && (kind == Kind::Export || view.mark_edit_saved(revision, edit));
+            set(&window, BUSY, false);
+            current
+        } else {
+            false
+        };
+        finished(current);
+    });
     let (w, h) = edit.size((texture.width(), texture.height()));
     let output = Output {
         source,
@@ -111,12 +170,8 @@ pub(super) fn request(
     };
     if kind == Kind::Save
         && let Some(format) = original_format(&output.source)
-        && let Some(key) = view.edit_key().filter(|key| key.path == output.source)
+        && let Some(key) = verified_key.filter(|key| key.path == output.source)
     {
-        if edit == Edit::default() {
-            finished(true);
-            return;
-        }
         let dialog = adw::MessageDialog::new(
             Some(window),
             Some("Replace the Original Image?"),
@@ -355,16 +410,6 @@ fn run(
         let result = job.await;
         if let Some(window) = window.upgrade() {
             window.disconnect(closing);
-            if let Some(path) = reload
-                && matches!(result, Ok(Ok(())))
-                && window
-                    .lookup_action("context-media")
-                    .and_then(|action| action.state())
-                    .is_some_and(|uri| uri.str() == Some(gio::File::for_path(&path).uri().as_str()))
-                && let Some(action) = window.lookup_action("reload-saved-image")
-            {
-                action.activate(None);
-            }
         }
         let was_cancelled = cancel.is_cancelled();
         progress.close();
@@ -372,6 +417,18 @@ fn run(
             Ok(Ok(())) => {
                 notify.notify("Image saved");
                 finished(true);
+                if let Some(window) = window.upgrade()
+                    && let Some(path) = reload
+                    && window
+                        .lookup_action("context-media")
+                        .and_then(|action| action.state())
+                        .is_some_and(|uri| {
+                            uri.str() == Some(gio::File::for_path(&path).uri().as_str())
+                        })
+                    && let Some(action) = window.lookup_action("reload-saved-image")
+                {
+                    action.activate(None);
+                }
             }
             Ok(Err(error)) => {
                 if !was_cancelled || error.kind() != std::io::ErrorKind::Interrupted {

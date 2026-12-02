@@ -53,6 +53,11 @@ mod image_loader {
         Native(native_image_loader::LoadedFrame),
     }
     impl LoadedFrame {
+        pub fn buffer_len_for_comparison(&self) -> usize {
+            let texture = self.texture();
+            (texture.width() * texture.height() * 4) as usize
+        }
+
         pub fn delay(&self) -> Option<std::time::Duration> {
             match self {
                 Self::Native(frame) => frame.delay(),

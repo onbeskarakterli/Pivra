@@ -15,6 +15,13 @@ mod image_loader {
         Controlled(bool, (i32, i32)),
     }
     impl LoadedFrame {
+        pub fn buffer_len_for_comparison(&self) -> usize {
+            match self {
+                Self::Native(frame) => frame.buf_slice().len(),
+                Self::Controlled(_, (w, h)) => (*w * *h * 4) as usize,
+            }
+        }
+
         pub fn delay(&self) -> Option<std::time::Duration> {
             match self {
                 Self::Native(frame) => frame.delay(),
@@ -61,6 +68,8 @@ mod image_loader {
             path.file_name().is_some_and(|s| s == "2.png"),
             if path.file_name().is_some_and(|s| s == "portrait.png") {
                 (640, 1280)
+            } else if path.file_name().is_some_and(|s| s == "large-compare.png") {
+                (4000, 3000)
             } else {
                 (64, 32)
             },

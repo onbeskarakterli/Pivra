@@ -1625,10 +1625,15 @@ pub(super) fn comparison(app: &adw::Application) {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
     let first = a.path().join("small.png");
-    let second = b.path().join("portrait.png");
-    for path in [&first, &second] {
-        std::fs::copy("tests/fixtures/images/wide.png", path).unwrap();
-    }
+    let second = b.path().join("large-compare.png");
+    std::fs::copy("tests/fixtures/images/wide.png", &first).unwrap();
+    let fixture =
+        gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 4000, 3000)
+            .unwrap();
+    fixture.fill(0x2858a1ff);
+    fixture.savev(&second, "png", &[]).unwrap();
+    assert!(std::fs::metadata(&second).unwrap().len() < 700_000);
+    drop(fixture);
     window::build(
         app,
         &Default::default(),
@@ -1678,7 +1683,7 @@ pub(super) fn comparison(app: &adw::Application) {
             right.paintable().unwrap().intrinsic_width(),
         )
     };
-    assert_eq!(widths(), (64, 640));
+    assert_eq!(widths(), (64, 4000));
     assert!((left.width() - right.width()).abs() <= 2);
     assert!(selected(&window, "small.png") && !original.is_mapped());
     let root = widget(&window, "image-comparison");
@@ -1688,7 +1693,7 @@ pub(super) fn comparison(app: &adw::Application) {
         .find(|button| button.label().as_deref() == Some("Swap"))
         .unwrap();
     swap.emit_clicked();
-    assert_eq!(widths(), (640, 64));
+    assert_eq!(widths(), (4000, 64));
     let link = widget(&window, "comparison-linked")
         .downcast::<gtk::CheckButton>()
         .unwrap();

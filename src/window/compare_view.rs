@@ -18,7 +18,8 @@ use std::{
 pub(super) const OPEN: &str = "compare-images";
 pub(super) const SELECTED: &str = "compare-selected-images";
 const CLOSE: &str = "close-comparison";
-const TEXTURE_BUDGET: usize = 128 * 1024 * 1024;
+#[path = "compare_view/budget.rs"]
+mod budget;
 static COMPARING: AtomicBool = AtomicBool::new(false);
 
 struct DecodePermit;
@@ -37,14 +38,22 @@ pub(super) fn candidate(path: &Path) -> bool {
         })
 }
 
+#[allow(
+    dead_code,
+    reason = "Controlled probes use their injected texture size"
+)]
+trait ComparisonStorage {
+    fn buffer_len_for_comparison(&self) -> usize;
+}
+impl ComparisonStorage for glycin::Frame {
+    fn buffer_len_for_comparison(&self) -> usize {
+        self.buf_slice().len()
+    }
+}
+
 struct Frame {
     path: PathBuf,
     texture: gdk::Texture,
-}
-
-enum FrameSource {
-    Ready(gdk::Texture),
-    Decoded(image_loader::LoadedFrame),
 }
 
 struct Pane {
@@ -238,6 +247,7 @@ impl Compare {
                 .with_thread_default(|| {
                     context.block_on(async {
                         let mut frames = Vec::with_capacity(2);
+                        let mut budget = budget::Budget::default();
                         for (path, ready) in paths.into_iter().zip(ready) {
                             if token.is_cancelled() {
                                 return Err("loading cancelled".into());
@@ -245,26 +255,23 @@ impl Compare {
                             if !candidate(&path) || image_view::animated_source(&path) {
                                 return Err("Only supported still photos can be compared".into());
                             }
-                            let source = match ready {
-                                Some(texture) => {
-                                    if pivra::image_cache::texture_cost(
-                                        texture.width() as u32,
-                                        texture.height() as u32,
-                                    )
-                                    .is_none_or(|cost| cost > TEXTURE_BUDGET / 2)
-                                    {
-                                        return Err(
-                                            "Image exceeds the comparison texture budget".into()
-                                        );
+                            let (texture, storage) = match ready {
+                                Some(texture) => (texture, None),
+                                None => {
+                                    let frame = image_loader::load(&path, &token).await?;
+                                    if frame.delay().is_some() {
+                                        return Err("Only supported still photos can be compared".into());
                                     }
-                                    FrameSource::Ready(texture)
+                                    (frame.texture(), Some(frame.buffer_len_for_comparison()))
                                 }
-                                None => FrameSource::Decoded(
-                                    image_loader::preload(&path, &token, TEXTURE_BUDGET / 2)
-                                        .await?,
-                                ),
                             };
-                            frames.push((path, source));
+                            budget.admit(&texture, storage).map_err(|message| {
+                                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                                let size = path.metadata().ok().map_or_else(
+                                    || "file size unavailable".into(), |metadata| format!("{} compressed B", metadata.len()));
+                                format!("{name} ({size}) exceeds the shared comparison budget · {message}")
+                            })?;
+                            frames.push(Frame { path, texture });
                         }
                         Ok::<_, String>(frames)
                     })
@@ -284,12 +291,8 @@ impl Compare {
             compare.pending.borrow_mut().take();
             match result {
                 Ok(Ok(frames)) => {
-                    for (pane, (path, source)) in compare.panes.iter().zip(frames) {
-                        let texture = match source {
-                            FrameSource::Ready(texture) => texture,
-                            FrameSource::Decoded(frame) => frame.texture(),
-                        };
-                        pane.frame.replace(Some(Frame { path, texture }));
+                    for (pane, frame) in compare.panes.iter().zip(frames) {
+                        pane.frame.replace(Some(frame));
                     }
                     compare.permit.replace(Some(permit));
                     if let Some(media) = view.current_video().filter(|media| media.is_playing()) {

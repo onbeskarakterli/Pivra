@@ -373,15 +373,35 @@ pub(super) fn run_recents(app: &adw::Application) {
         record.activate(Some(&uri.to_variant()));
     }
     clear.emit_clicked();
-    let toggle = third.lookup_action("keep-recent-media").unwrap();
-    toggle.activate(None);
-    wait("latest history change is persisted", || {
+    let widget = |name| {
+        widgets(third.upcast_ref())
+            .into_iter()
+            .find(|widget| widget.widget_name() == name)
+            .unwrap()
+    };
+    let toggle = widget("record-recent-media-preference")
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    wait(
+        "recording preference is still mapped with an empty list",
+        || toggle.is_mapped() && !widget("recent-history-heading").get_visible(),
+    );
+    assert!(toggle.is_active());
+    assert!(toggle.activate());
+    wait("disabled preference is persisted", || {
         std::fs::read_to_string(&history).is_ok_and(|text| text.trim() == "disabled")
     });
-    wait("empty recent section is hidden", || {
-        widgets(third.upcast_ref())
-            .iter()
-            .any(|widget| widget.widget_name() == "recent-media" && !widget.get_visible())
+    record.activate(Some(&"file:///tmp/pivra-disabled.png".to_variant()));
+    assert!(!widget("recent-history-heading").get_visible());
+    assert!(toggle.activate());
+    wait("recording can be re-enabled from the empty state", || {
+        std::fs::read_to_string(&history).is_ok_and(|text| text.trim() == "enabled")
+    });
+    record.activate(Some(&"file:///tmp/pivra-reenabled.png".to_variant()));
+    wait("history returns after enabling recording", || {
+        widget("recent-history-heading").is_mapped()
+            && std::fs::read_to_string(&history)
+                .is_ok_and(|text| text.contains("pivra-reenabled.png"))
     });
     assert!(widgets(third.upcast_ref()).iter().any(|w| {
         w.downcast_ref::<gtk::Label>()

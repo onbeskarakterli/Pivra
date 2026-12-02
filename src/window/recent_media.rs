@@ -133,16 +133,6 @@ thread_local! {
     static RECENT: Rc<History> = History::new();
 }
 
-pub(super) fn preferences() -> gtk::MenuButton {
-    let menu = gio::Menu::new();
-    menu.append(Some("Record Recent Media"), Some("win.keep-recent-media"));
-    gtk::MenuButton::builder()
-        .icon_name("preferences-system-symbolic")
-        .tooltip_text("Preferences")
-        .menu_model(&menu)
-        .build()
-}
-
 pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
     let history = RECENT.with(Rc::clone);
     let record = gio::SimpleAction::new(RECORD, Some(glib::VariantTy::STRING));
@@ -172,6 +162,7 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
     title.set_xalign(0.);
     let clear = gtk::Button::with_label("Clear History");
     clear.add_css_class("flat");
+    header.set_widget_name("recent-history-heading");
     header.append(&title);
     header.append(&clear);
     content.append(&header);
@@ -185,11 +176,22 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
         .child(&rows)
         .build();
     content.append(&scroll);
+    let recording = gtk::CheckButton::with_label("Record Recent Media");
+    recording.set_widget_name("record-recent-media-preference");
+    recording.set_halign(gtk::Align::Center);
+    recording.set_action_name(Some("win.keep-recent-media"));
+    content.append(&recording);
+
     let refresh_visible = {
-        let section = section.downgrade();
+        let header = header.downgrade();
+        let scroll = scroll.downgrade();
         move |model: &gtk::StringList| {
-            if let Some(section) = section.upgrade() {
-                section.set_visible(model.n_items() > 0);
+            let present = model.n_items() > 0;
+            if let Some(header) = header.upgrade() {
+                header.set_visible(present);
+            }
+            if let Some(scroll) = scroll.upgrade() {
+                scroll.set_visible(present);
             }
         }
     };

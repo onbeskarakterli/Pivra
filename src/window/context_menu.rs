@@ -7,7 +7,7 @@ use pivra::media::MediaKind;
 use std::{cell::RefCell, path::Path, rc::Rc};
 
 #[path = "context_menu/rows.rs"]
-mod rows;
+pub(super) mod rows;
 #[path = "context_menu/submenu.rs"]
 mod submenu;
 
@@ -467,6 +467,14 @@ pub(super) fn install(
                                     label.set_label(text);
                                     widget
                                         .update_property(&[gtk::accessible::Property::Label(text)]);
+                                    if let Ok(button) = widget.downcast::<gtk::Button>() {
+                                        rows::update_hint(
+                                            &window,
+                                            &button,
+                                            "context-slideshow",
+                                            None,
+                                        );
+                                    }
                                 }
                                 break;
                             }

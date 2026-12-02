@@ -206,6 +206,69 @@ pub(super) fn translate(
     })
 }
 
+/// Resolve the command routed by this menu item before reading its effective key.
+pub(super) fn menu_hint(
+    window: &adw::ApplicationWindow,
+    action: &str,
+    target: Option<&str>,
+) -> Option<glib::GString> {
+    let slideshow = super::slideshow::active(window);
+    let command = match (action, target) {
+        ("media-info", _) => Some("info"),
+        ("save-video-frame", _) if !slideshow => Some("frame"),
+        ("save-image", _) => Some("save"),
+        ("save-image-as", _) => Some("save-as"),
+        ("transform-image", Some("clockwise")) => Some("rotate"),
+        ("transform-image", Some("counterclockwise")) => Some("rotate-back"),
+        ("video-loop-start", _) if !slideshow => Some("segment-start"),
+        ("video-loop-end", _) if !slideshow => Some("segment-end"),
+        ("rename-media", _) if !slideshow => Some("rename"),
+        ("trash-selected", _) if !slideshow => Some("trash"),
+        ("undo", _) => Some("undo"),
+        ("context-slideshow", _) if !slideshow => Some("slideshow"),
+        ("image-mode", Some("fit")) if !slideshow => Some("fit"),
+        ("image-mode", Some("fill")) if !slideshow => Some("fill"),
+        ("image-mode", Some("actual")) if !slideshow => Some("actual"),
+        _ => None,
+    };
+    if let Some(command) = command {
+        let index = COMMANDS.iter().position(|(id, _, _)| *id == command)?;
+        return BINDINGS.with(|bindings| bindings.borrow().current[index].map(Chord::label));
+    }
+
+    let protected = match action {
+        "choose-media" => {
+            let app = window.application()?;
+            return app
+                .accels_for_action("win.choose-media")
+                .first()
+                .and_then(|accelerator| Chord::parse(accelerator))
+                .map(Chord::label);
+        }
+        "copy-files" => "Copy Files",
+        "compare-images" => "Compare Images",
+        "context-fullscreen" => "Fullscreen",
+        "context-thumbnails" => "Thumbnail Strip",
+        "context-zoom" => "Scroll Zoom",
+        "context-playback" if !slideshow => "Pause or Resume",
+        "clear-thumbnail-selection" => "Dismiss or Close",
+        "context-slideshow"
+            if slideshow
+                && !window
+                    .lookup_action("clear-thumbnail-selection")
+                    .is_some_and(|action| action.is_enabled()) =>
+        {
+            "Dismiss or Close"
+        }
+        _ => return None,
+    };
+    PROTECTED
+        .iter()
+        .find(|(name, _)| *name == protected)
+        .and_then(|(_, accelerator)| Chord::parse(accelerator))
+        .map(Chord::label)
+}
+
 pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Button {
     let button = gtk::Button::from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic");
     button.set_tooltip_text(Some("Keyboard Shortcuts"));

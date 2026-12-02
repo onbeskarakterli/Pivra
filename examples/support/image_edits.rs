@@ -538,6 +538,56 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
     wait("controlled photo ready", || {
         owner.is_active() && size() == Some((64, 32))
     });
+    let open_menu = || {
+        owner.present();
+        wait("viewer active before context menu", || owner.is_active());
+        let gesture = picture
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .filter_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
+            .find(|gesture| gesture.button() == 3)
+            .unwrap();
+        gesture.emit_by_name::<()>("pressed", &[&1i32, &30f64, &30f64]);
+        let menu = named(picture.upcast_ref(), "media-context-menu")
+            .downcast::<gtk::Popover>()
+            .unwrap();
+        wait("context menu is mapped", || menu.is_mapped());
+        menu
+    };
+    let hint = |menu: &gtk::Popover, row: &str| {
+        let row: gtk::Widget = named(menu.upcast_ref(), row);
+        let label = named(&row, "context-menu-shortcut")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        label.get_visible().then(|| label.text().to_string())
+    };
+    let menu = open_menu();
+    assert_eq!(
+        hint(&menu, "context-action-media-info").as_deref(),
+        Some("(Ctrl+S)")
+    );
+    assert_eq!(
+        hint(&menu, "context-action-rename-media").as_deref(),
+        Some("(F2)")
+    );
+    let (key, modifiers) = gtk::accelerator_parse("<Control><Shift>s").unwrap();
+    let save_as = format!("({})", gtk::accelerator_get_label(key, modifiers));
+    assert_eq!(
+        hint(&menu, "context-action-save-image-as").as_deref(),
+        Some(save_as.as_str())
+    );
+    assert_eq!(hint(&menu, "context-action-export-image"), None);
+    assert_eq!(hint(&menu, "context-action-save-image"), None);
+    assert_eq!(
+        hint(&menu, "context-action-clockwise").as_deref(),
+        Some("(R)")
+    );
+    menu.popdown();
+    owner.present();
+    wait("viewer active before opening shortcut preferences", || {
+        owner.is_active()
+    });
     prefs.emit_clicked();
     let settings = dialog("keyboard-shortcuts-dialog");
     wait("shortcut dialog provides room for action labels", || {
@@ -582,6 +632,18 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
     );
     settings.close();
     wait("viewer receives input again", || owner.is_active());
+    let menu = open_menu();
+    assert_eq!(
+        hint(&menu, "context-action-clockwise").as_deref(),
+        Some("(J)")
+    );
+    menu.popdown();
+    owner.present();
+    wait("viewer active after updated menu closes", || {
+        owner.is_active() && !menu.is_mapped()
+    });
+    picture.set_focusable(true);
+    assert!(picture.grab_focus());
     development_features::native_key("r");
     development_features::native_key("j");
     wait("new shortcut replaces the old dispatch", || {
@@ -609,6 +671,24 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
     settings.close();
     wait("viewer receives default input", || owner.is_active());
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "");
+    let menu = open_menu();
+    assert_eq!(
+        hint(&menu, "context-action-media-info").as_deref(),
+        Some("(I)")
+    );
+    assert_eq!(
+        hint(&menu, "context-action-save-image").as_deref(),
+        Some("(Ctrl+S)")
+    );
+    assert_eq!(
+        hint(&menu, "context-action-clockwise").as_deref(),
+        Some("(R)")
+    );
+    menu.popdown();
+    owner.present();
+    wait("viewer active after reset menu closes", || {
+        owner.is_active()
+    });
     picture.set_focusable(true);
     assert!(picture.grab_focus());
     development_features::native_key("r");

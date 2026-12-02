@@ -1062,6 +1062,10 @@ pub(super) fn context_menu(app: &adw::Application) {
             "Rename",
             "Transfer",
             "Clipboard",
+            "Convert Image…",
+            "Export Image…",
+            "Save As…",
+            "Edit Image",
             "Zoom",
             "Display Mode",
             "Sort By",
@@ -1125,6 +1129,19 @@ pub(super) fn context_menu(app: &adw::Application) {
         .downcast::<gtk::Popover>()
         .unwrap();
     assert_eq!(labels(&child), ["Fit", "Fill", "100%"]);
+    let hints: Vec<_> = rows(&child)
+        .iter()
+        .map(|button| {
+            widgets(button.upcast_ref())
+                .into_iter()
+                .find(|w| w.widget_name() == "context-menu-shortcut")
+                .and_downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(hints, ["(F6)", "(F7)", "(F8)"]);
     for button in rows(&child) {
         assert_eq!(font(&label(&button)), first_font);
     }
@@ -1326,6 +1343,37 @@ pub(super) fn context_menu(app: &adw::Application) {
     let menu = popup(&window, true);
     wait("video menu", || menu.is_mapped());
     assert!(labels(&menu).iter().any(|s| s == "Play / Pause"));
+    let hint = |row: &str| {
+        let row = widget(&window, row);
+        widgets(&row)
+            .into_iter()
+            .find(|widget| widget.widget_name() == "context-menu-shortcut")
+            .and_downcast::<gtk::Label>()
+            .unwrap()
+            .text()
+            .to_string()
+    };
+    assert_eq!(hint("context-action-save-video-frame"), "(S)");
+    assert_eq!(hint("context-action-video-loop-start"), "(A)");
+    assert_eq!(hint("context-action-video-loop-end"), "(B)");
+    menu.popdown();
+    window.present();
+    wait("viewer active after video menu", || window.is_active());
+    let gif = dir.path().join("animation.gif");
+    std::fs::write(
+        &gif,
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;",
+    )
+    .unwrap();
+    open_uri(&window, &gif);
+    photo_presented(&window);
+    let menu = popup(&window, false);
+    wait(
+        "animated image uses the photo menu without still editing",
+        || menu.is_mapped(),
+    );
+    assert!(!labels(&menu).iter().any(|name| name == "Edit Image"));
+    assert_eq!(hint("context-action-media-info"), "(I)");
     menu.popdown();
     window.close();
     eprintln!(
@@ -1856,7 +1904,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
         let existing = output.path().join("1-converted.png");
         std::fs::write(&existing, b"existing output").unwrap();
         let menu = widget(&window, "thumbnail-selection-menu")
-            .downcast::<gtk::PopoverMenu>()
+            .downcast::<gtk::Popover>()
             .unwrap();
         let choose_batch = || {
             wait(
@@ -1879,19 +1927,21 @@ pub(super) fn multi_selection(app: &adw::Application) {
             });
             assert_eq!(count.text(), "3 selected");
             assert!(selected(&window, "3-photo.png"));
-            let item = widgets(menu.upcast_ref())
-                .into_iter()
-                .find(|child| {
-                    child
-                        .downcast_ref::<gtk::Label>()
-                        .is_some_and(|label| label.text() == "Batch Convert…")
+            let clear = widget(&window, "context-action-clear-thumbnail-selection");
+            let escape = format!(
+                "({})",
+                gtk::accelerator_get_label(gtk::gdk::Key::Escape, gtk::gdk::ModifierType::empty())
+            );
+            assert!(widgets(&clear).into_iter().any(|w| {
+                w.downcast_ref::<gtk::Label>().is_some_and(|label| {
+                    label.widget_name() == "context-menu-shortcut" && label.text() == escape
                 })
+            }));
+            let row = widget(&window, "context-action-convert-selected-images")
+                .downcast::<gtk::Button>()
                 .unwrap();
-            let mut row = item.parent().unwrap();
-            while row.type_().name() != "GtkModelButton" {
-                row = row.parent().unwrap();
-            }
-            assert!(row.is_sensitive() && row.activate());
+            assert!(row.is_sensitive());
+            row.emit_clicked();
             wait("Batch Convert menu item opens options", || {
                 chooser(&window).is_some()
             });

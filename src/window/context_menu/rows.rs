@@ -28,20 +28,47 @@ pub(super) fn row(label: &str, role: gtk::AccessibleRole) -> (gtk::Button, gtk::
     indicator.set_widget_name("context-menu-indicator");
     indicator.set_pixel_size(16);
     indicator.set_opacity(0.);
+    let hint = gtk::Label::builder()
+        .name("context-menu-shortcut")
+        .css_classes(["caption", "dim-label"])
+        .xalign(1.)
+        .visible(false)
+        .build();
     content.append(&text);
+    content.append(&hint);
     content.append(&indicator);
     button.set_child(Some(&content));
     button.update_property(&[gtk::accessible::Property::Label(label)]);
     (button, text, indicator)
 }
 
-pub(super) fn action(
+pub(super) fn update_hint(
     window: &adw::ApplicationWindow,
-    menus: &Rc<Menus>,
+    button: &gtk::Button,
+    name: &str,
+    target: Option<&str>,
+) {
+    if let Some(hint) = button
+        .child()
+        .and_then(|content| content.last_child())
+        .and_then(|indicator| indicator.prev_sibling())
+        .and_downcast::<gtk::Label>()
+    {
+        let shortcut = super::super::shortcuts::menu_hint(window, name, target);
+        let text = shortcut.as_ref().map(|shortcut| format!("({shortcut})"));
+        hint.set_label(text.as_deref().unwrap_or_default());
+        hint.set_visible(text.is_some());
+        button.update_property(&[gtk::accessible::Property::Description(
+            shortcut.as_deref().unwrap_or_default(),
+        )]);
+    }
+}
+
+pub(in super::super) fn action_button(
+    window: &adw::ApplicationWindow,
     label: &str,
     name: &str,
     target: Option<&str>,
-    root_row: bool,
 ) -> gtk::Button {
     let source = window.lookup_action(name).expect("existing menu action");
     let checked = target.is_some() || source.state().is_some_and(|v| v.get::<bool>().is_some());
@@ -89,6 +116,19 @@ pub(super) fn action(
             }
         });
     }
+    update_hint(window, &button, name, target);
+    button
+}
+
+pub(super) fn action(
+    window: &adw::ApplicationWindow,
+    menus: &Rc<Menus>,
+    label: &str,
+    name: &str,
+    target: Option<&str>,
+    root_row: bool,
+) -> gtk::Button {
+    let button = action_button(window, label, name, target);
     let weak = Rc::downgrade(menus);
     button.connect_clicked(move |_| {
         if let Some(menus) = weak.upgrade() {

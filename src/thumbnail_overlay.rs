@@ -50,7 +50,11 @@ pub(crate) fn cell(child: &impl IsA<gtk::Widget>, selected: bool) -> gtk::Frame 
 }
 #[path = "thumbnail_controls.rs"]
 mod row;
-pub(crate) use row::selection_actions;
+#[allow(
+    unused_imports,
+    reason = "Standalone media probes omit the context menu"
+)]
+pub(crate) use row::SELECTION_ACTIONS;
 #[path = "thumbnail_strip.rs"]
 #[allow(dead_code)] // Standalone ImageView probes exercise only subsets of window integration.
 mod strip;

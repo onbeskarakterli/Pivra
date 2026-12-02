@@ -1,13 +1,16 @@
 //! Menus for the strip's compact control row. Reuse the window actions.
 use gtk::{gio, prelude::*};
 
-pub(crate) fn selection_actions() -> gio::Menu {
+pub(crate) const SELECTION_ACTIONS: [(&str, &str); 2] = [
+    ("Batch Convert…", "convert-selected-images"),
+    ("Clear Selection", "clear-thumbnail-selection"),
+];
+
+fn selection_actions() -> gio::Menu {
     let menu = gio::Menu::new();
-    menu.append(Some("Batch Convert…"), Some("win.convert-selected-images"));
-    menu.append(
-        Some("Clear Selection"),
-        Some("win.clear-thumbnail-selection"),
-    );
+    for (title, name) in SELECTION_ACTIONS {
+        menu.append(Some(title), Some(&format!("win.{name}")));
+    }
     menu
 }
 

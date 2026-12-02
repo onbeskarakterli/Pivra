@@ -3,10 +3,12 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 pub(super) fn install(window: &adw::ApplicationWindow, strip: &gtk::ScrolledWindow) {
-    let model = crate::image_view::thumbnail_overlay::selection_actions();
-    let menu = gtk::PopoverMenu::from_model(Some(&model));
+    let menu = gtk::Popover::builder()
+        .has_arrow(false)
+        .accessible_role(gtk::AccessibleRole::Menu)
+        .build();
     menu.set_widget_name("thumbnail-selection-menu");
-    menu.set_has_arrow(false);
+    menu.add_css_class("menu");
     menu.set_parent(strip);
     let handle = {
         let menu = menu.downgrade();
@@ -20,6 +22,21 @@ pub(super) fn install(window: &adw::ApplicationWindow, strip: &gtk::ScrolledWind
                 .is_some_and(|action| action.is_enabled())
             {
                 return false;
+            }
+            if !menu.is_visible() {
+                let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                for (title, name) in crate::image_view::thumbnail_overlay::SELECTION_ACTIONS {
+                    let row =
+                        super::super::context_menu::rows::action_button(&window, title, name, None);
+                    let popup = menu.downgrade();
+                    row.connect_clicked(move |_| {
+                        if let Some(menu) = popup.upgrade() {
+                            menu.popdown();
+                        }
+                    });
+                    content.append(&row);
+                }
+                menu.set_child(Some(&content));
             }
             menu.set_pointing_to(Some(&gdk::Rectangle::new(
                 x.round() as i32,

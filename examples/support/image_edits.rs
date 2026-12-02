@@ -141,6 +141,21 @@ pub(super) fn run_recents(app: &adw::Application) {
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .collect::<Vec<_>>()
     };
+    wait("recent section is mapped", || {
+        widgets(second.upcast_ref())
+            .iter()
+            .any(|w| w.widget_name() == "recent-media" && w.is_mapped())
+    });
+    let section = widgets(second.upcast_ref())
+        .into_iter()
+        .find_map(|widget| {
+            widget
+                .downcast::<adw::Clamp>()
+                .ok()
+                .filter(|widget| widget.widget_name() == "recent-media")
+        })
+        .unwrap();
+    assert!(section.child().unwrap().width() <= 480);
     let recent = buttons()
         .into_iter()
         .find(|b| b.widget_name() == "open-recent-media")
@@ -187,6 +202,11 @@ pub(super) fn run_recents(app: &adw::Application) {
     toggle.activate(None);
     wait("latest history change is persisted", || {
         std::fs::read_to_string(&history).is_ok_and(|text| text.trim() == "disabled")
+    });
+    wait("empty recent section is hidden", || {
+        widgets(third.upcast_ref())
+            .iter()
+            .any(|widget| widget.widget_name() == "recent-media" && !widget.get_visible())
     });
     assert!(widgets(third.upcast_ref()).iter().any(|w| {
         w.downcast_ref::<gtk::Label>()

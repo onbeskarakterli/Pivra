@@ -133,7 +133,17 @@ thread_local! {
     static RECENT: Rc<History> = History::new();
 }
 
-pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
+pub(super) fn preferences() -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    menu.append(Some("Record Recent Media"), Some("win.keep-recent-media"));
+    gtk::MenuButton::builder()
+        .icon_name("preferences-system-symbolic")
+        .tooltip_text("Preferences")
+        .menu_model(&menu)
+        .build()
+}
+
+pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
     let history = RECENT.with(Rc::clone);
     let record = gio::SimpleAction::new(RECORD, Some(glib::VariantTy::STRING));
     let service = history.clone();
@@ -149,18 +159,19 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
     window.add_action(&history.enabled);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    content.set_widget_name("recent-media");
+    let section = adw::Clamp::builder()
+        .maximum_size(480)
+        .tightening_threshold(360)
+        .child(&content)
+        .build();
+    section.set_widget_name("recent-media");
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let title = gtk::Label::new(Some("Recent Media"));
     title.add_css_class("heading");
     title.set_hexpand(true);
     title.set_xalign(0.);
-    let empty = gtk::Label::new(Some("No recent media"));
-    empty.add_css_class("dim-label");
     let clear = gtk::Button::with_label("Clear History");
     clear.add_css_class("flat");
-    let toggle = gtk::CheckButton::with_label("Record recent media");
-    toggle.set_action_name(Some("win.keep-recent-media"));
     header.append(&title);
     header.append(&clear);
     content.append(&header);
@@ -174,20 +185,11 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
         .child(&rows)
         .build();
     content.append(&scroll);
-    content.append(&empty);
-    content.append(&toggle);
     let refresh_visible = {
-        let (scroll, empty, clear) = (scroll.downgrade(), empty.downgrade(), clear.downgrade());
+        let section = section.downgrade();
         move |model: &gtk::StringList| {
-            let present = model.n_items() > 0;
-            if let Some(scroll) = scroll.upgrade() {
-                scroll.set_visible(present);
-            }
-            if let Some(empty) = empty.upgrade() {
-                empty.set_visible(!present);
-            }
-            if let Some(clear) = clear.upgrade() {
-                clear.set_sensitive(present);
+            if let Some(section) = section.upgrade() {
+                section.set_visible(model.n_items() > 0);
             }
         }
     };
@@ -197,7 +199,7 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
         .connect_items_changed(move |model, _, _, _| refresh_visible(model));
     let model = history.model.downgrade();
     let visibility = RefCell::new(Some(visibility));
-    content.connect_destroy(move |_| {
+    section.connect_destroy(move |_| {
         if let (Some(model), Some(handler)) = (model.upgrade(), visibility.take()) {
             model.disconnect(handler);
         }
@@ -313,7 +315,7 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
         row.append(&remove);
         row.upcast()
     });
-    content
+    section
 }
 
 #[cfg(test)]

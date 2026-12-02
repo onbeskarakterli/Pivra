@@ -1351,6 +1351,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         });
         window.add_action(&open_file);
         header.pack_end(&shortcuts::install(&window));
+        header.pack_start(&recent_media::preferences());
         header.pack_start(&favorites::install(
             &window,
             &title,

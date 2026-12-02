@@ -5,6 +5,10 @@ use adw::prelude::MessageDialogExt;
 use gtk::gdk_pixbuf;
 
 pub(super) fn run(app: &adw::Application) {
+    let respond = |dialog: adw::MessageDialog, response: &str| {
+        dialog.response(response);
+        dialog.close();
+    };
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("photo.png");
     let other = folder.path().join("other.png");
@@ -105,14 +109,14 @@ pub(super) fn run(app: &adw::Application) {
             .unwrap()
     };
     owner.close();
-    decision().response("cancel");
+    respond(decision(), "cancel");
     assert!(owner.is_visible());
     assert_eq!(size(), Some((32, 32)));
     development_features::open_uri(&owner, &other);
-    decision().response("cancel");
+    respond(decision(), "cancel");
     assert_eq!(size(), Some((32, 32)));
     development_features::open_uri(&owner, &other);
-    decision().response("discard");
+    respond(decision(), "discard");
     wait("navigation resets temporary crop", || {
         selected(&owner, "other.png")
             && size() == Some((64, 32))
@@ -142,7 +146,7 @@ pub(super) fn run(app: &adw::Application) {
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     action("transform-image").activate(Some(&"clockwise".to_variant()));
     development_features::open_uri(&owner, &source);
-    decision().response("save");
+    respond(decision(), "save");
     let confirm = gtk::Window::list_toplevels()
         .into_iter()
         .filter_map(|dialog| dialog.downcast::<adw::MessageDialog>().ok())
@@ -152,7 +156,7 @@ pub(super) fn run(app: &adw::Application) {
         })
         .unwrap();
     assert_eq!(gdk_pixbuf::Pixbuf::from_file(&other).unwrap().width(), 64);
-    confirm.response("replace");
+    respond(confirm, "replace");
     wait(
         "confirmed Save updates original with encoded dimensions",
         || {
@@ -164,6 +168,112 @@ pub(super) fn run(app: &adw::Application) {
         "successful original save resumes the requested navigation",
         || selected(&owner, "photo.png") && action("save-image-as").is_enabled(),
     );
+    owner.present();
+    wait(
+        "viewer active before opening the photo context menu",
+        || owner.is_active(),
+    );
+    let right_click = image
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .filter_map(Result::ok)
+        .filter_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
+        .find(|gesture| gesture.button() == 3)
+        .unwrap();
+    right_click.emit_by_name::<()>("pressed", &[&1i32, &30f64, &30f64]);
+    let menu = widgets(image.upcast_ref())
+        .into_iter()
+        .find(|widget| widget.widget_name() == "media-context-menu")
+        .unwrap();
+    for label in ["Convert Image…", "Export Image…", "Save As…"] {
+        assert!(widgets(&menu).iter().any(|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|item| item.text() == label)
+        }));
+    }
+    assert!(action("convert-image").is_enabled() && action("export-image").is_enabled());
+    let convert = widgets(&menu)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|button| {
+            widgets(button.upcast_ref()).iter().any(|child| {
+                child
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == "Convert Image…")
+            })
+        })
+        .unwrap();
+    convert.emit_clicked();
+    let dialog = |heading: &str| {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|dialog| dialog.downcast::<adw::MessageDialog>().ok())
+            .find(|dialog| dialog.is_visible() && dialog.heading().as_deref() == Some(heading))
+    };
+    wait(
+        "Convert from the photo context menu opens format options",
+        || dialog("Convert Image").is_some(),
+    );
+    let format = dialog("Convert Image").unwrap();
+    widgets(format.upcast_ref())
+        .into_iter()
+        .find(|item| item.widget_name() == "export-format")
+        .and_downcast::<gtk::DropDown>()
+        .unwrap()
+        .set_selected(1);
+    respond(format, "continue");
+    let file_picker = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .find(|dialog| {
+                dialog.is_visible()
+                    && matches!(
+                        dialog.title().as_deref(),
+                        Some("Convert Image" | "Save Image As")
+                    )
+            })
+    };
+    wait("Convert opens a native Save dialog", || {
+        file_picker().is_some_and(|picker| picker.is_active())
+    });
+    development_features::native_key("Return");
+    let converted = folder.path().join("photo-converted.jpg");
+    wait("Convert writes a JPEG output", || {
+        gdk_pixbuf::Pixbuf::from_file(&converted)
+            .is_ok_and(|picture| (picture.width(), picture.height()) == (64, 32))
+    });
+    wait("successful conversion releases the save action", || {
+        action("save-image-as").is_enabled()
+    });
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
+    action("save-image-as").activate(None);
+    respond(dialog("Save Image As").unwrap(), "cancel");
+    assert!(
+        owner
+            .title()
+            .is_some_and(|title| title.contains("photo.png *"))
+    );
+    action("save-image-as").activate(None);
+    respond(dialog("Save Image As").unwrap(), "continue");
+    wait("Save As opens a native chooser", || {
+        file_picker().is_some_and(|picker| picker.is_active())
+    });
+    development_features::native_key("Return");
+    let saved = folder.path().join("photo-edited.png");
+    wait(
+        "Save As writes the edited PNG and clears the current revision",
+        || {
+            gdk_pixbuf::Pixbuf::from_file(&saved)
+                .is_ok_and(|picture| (picture.width(), picture.height()) == (32, 64))
+                && owner
+                    .title()
+                    .is_some_and(|title| !title.contains("photo.png *"))
+        },
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), original);
     owner.close();
     eprintln!(
         "PASS image orientation actions, crop ratio, Escape, Apply, unchanged source, resize controls/cancel and navigation reset"

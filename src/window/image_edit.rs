@@ -23,6 +23,7 @@ pub(super) const BATCH: &str = batch::ACTION;
 pub(super) const CROP: &str = crop::OPEN;
 pub(super) const RESIZE: &str = resize::ACTION;
 pub(super) const EXPORT: &str = save::ACTION;
+pub(super) const CONVERT: &str = save::CONVERT;
 pub(super) const SAVE: &str = save::SAVE;
 pub(super) const SAVE_AS: &str = save::SAVE_AS;
 pub(super) const DISCARD: &str = save::DISCARD;

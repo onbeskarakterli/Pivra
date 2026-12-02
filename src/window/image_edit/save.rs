@@ -15,6 +15,7 @@ use std::{
 };
 
 pub(super) const ACTION: &str = "export-image";
+pub(super) const CONVERT: &str = "convert-image";
 pub(super) const SAVE: &str = "save-image";
 pub(super) const SAVE_AS: &str = "save-image-as";
 pub(super) const DISCARD: &str = "discard-image-edits";
@@ -26,6 +27,7 @@ pub(super) enum Kind {
     Save,
     SaveAs,
     Export,
+    Convert,
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             Self::Save => "Save Image",
             Self::SaveAs => "Save Image As",
             Self::Export => "Export Image",
+            Self::Convert => "Convert Image",
         }
     }
 }
@@ -47,6 +50,7 @@ fn original_format(path: &Path) -> Option<Format> {
 pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &Rc<Undo>) {
     for (name, kind) in [
         (ACTION, Kind::Export),
+        (CONVERT, Kind::Convert),
         (SAVE, Kind::Save),
         (SAVE_AS, Kind::SaveAs),
     ] {
@@ -92,6 +96,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         let dirty = state(&window, DIRTY);
         for (name, enabled) in [
             (ACTION, available),
+            (CONVERT, available),
             (SAVE, available && dirty),
             (SAVE_AS, available),
             (DISCARD, available && dirty),
@@ -153,7 +158,8 @@ pub(super) fn request(
     let revision = view.edit_revision();
     let finished: Finished = Box::new(move |success| {
         let current = if let Some(window) = owner.upgrade() {
-            let current = success && (kind == Kind::Export || view.mark_edit_saved(revision, edit));
+            let saves_edits = matches!(kind, Kind::Save | Kind::SaveAs);
+            let current = success && (!saves_edits || view.mark_edit_saved(revision, edit));
             set(&window, BUSY, false);
             current
         } else {
@@ -161,6 +167,11 @@ pub(super) fn request(
         };
         finished(current);
     });
+    let edit = if kind == Kind::Convert {
+        Edit::default()
+    } else {
+        edit
+    };
     let (w, h) = edit.size((texture.width(), texture.height()));
     let output = Output {
         source,
@@ -268,14 +279,7 @@ fn format_dialog(
         } else {
             Format::Png
         };
-        choose_destination(
-            &window,
-            output,
-            format,
-            kind.title(),
-            notify.clone(),
-            finished,
-        );
+        choose_destination(&window, output, format, kind, notify.clone(), finished);
     });
     dialog.present();
 }
@@ -310,7 +314,7 @@ pub(super) fn choose(
             size,
         },
         format,
-        "Export Image",
+        Kind::Export,
         notify,
         Box::new(|_| {}),
     );
@@ -320,7 +324,7 @@ fn choose_destination(
     window: &adw::ApplicationWindow,
     output: Output,
     format: Format,
-    title: &str,
+    kind: Kind,
     notify: Rc<Undo>,
     finished: Finished,
 ) {
@@ -335,9 +339,17 @@ fn choose_destination(
         .unwrap_or_default()
         .to_string_lossy();
     let chooser = gtk::FileDialog::builder()
-        .title(title)
+        .title(kind.title())
         .modal(true)
-        .initial_name(format!("{stem}-edited.{}", format.extension()))
+        .initial_name(format!(
+            "{stem}-{}.{}",
+            if kind == Kind::Convert {
+                "converted"
+            } else {
+                "edited"
+            },
+            format.extension()
+        ))
         .build();
     chooser.set_initial_folder(output.source.parent().map(gio::File::for_path).as_ref());
     let owner = window.downgrade();

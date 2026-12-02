@@ -693,6 +693,8 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         display_group.add_css_class("linked");
         display_group.append(&mode_button);
         groups.append(&display_group);
+        let utilities = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        header.pack_end(&utilities);
         header.pack_end(&groups);
         // Wheel mode is per-window; the lens is visibly active only for zoom.
         let zoom_toggle = gtk::ToggleButton::builder()
@@ -1076,7 +1078,12 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             current_toast.clone(),
         );
         groups.append(&toolbar::slideshow_group(&window));
-        groups.append(&info_button);
+        utilities.append(&shortcuts::install(&window));
+        utilities.append(&info_button);
+        groups
+            .bind_property("visible", &info_button, "visible")
+            .sync_create()
+            .build();
         context_menu::install(
             &window,
             context.clone(),
@@ -1350,7 +1357,6 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             ));
         });
         window.add_action(&open_file);
-        header.pack_end(&shortcuts::install(&window));
         header.pack_start(&recent_media::preferences());
         header.pack_start(&favorites::install(
             &window,

@@ -345,6 +345,9 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
     });
     prefs.emit_clicked();
     let settings = dialog("keyboard-shortcuts-dialog");
+    wait("shortcut dialog provides room for action labels", || {
+        settings.width() >= 500
+    });
     let edit = named(settings.upcast_ref(), "shortcut-edit-rotate")
         .downcast::<gtk::Button>()
         .unwrap();

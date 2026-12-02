@@ -188,12 +188,15 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Button {
     let button = gtk::Button::from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic");
     button.set_tooltip_text(Some("Keyboard Shortcuts"));
     button.set_widget_name("keyboard-shortcuts-button");
+    let action = gtk::gio::SimpleAction::new("keyboard-shortcuts", None);
     let owner = window.downgrade();
-    button.connect_clicked(move |_| {
+    action.connect_activate(move |_, _| {
         if let Some(window) = owner.upgrade() {
             show(&window);
         }
     });
+    window.add_action(&action);
+    button.set_action_name(Some("win.keyboard-shortcuts"));
     button
 }
 
@@ -217,6 +220,7 @@ fn refresh(rows: &Rows) {
 fn show(window: &adw::ApplicationWindow) {
     let dialog = adw::MessageDialog::new(Some(window), Some("Keyboard Shortcuts"), None);
     dialog.set_widget_name("keyboard-shortcuts-dialog");
+    dialog.set_default_size(580, -1);
     dialog.set_destroy_with_parent(true);
     dialog.add_responses(&[("close", "Close")]);
     dialog.set_close_response("close");
@@ -227,14 +231,20 @@ fn show(window: &adw::ApplicationWindow) {
     for (index, (id, title, _)) in COMMANDS.iter().enumerate() {
         let row = adw::ActionRow::new();
         row.set_title(title);
+        row.set_title_lines(1);
+        row.set_subtitle_lines(1);
+        row.set_title_selectable(false);
         let edit = gtk::Button::with_label("Reassign");
         edit.set_widget_name(&format!("shortcut-edit-{id}"));
         let reset = gtk::Button::with_label("Restore Default");
         reset.set_widget_name(&format!("shortcut-reset-{id}"));
         edit.set_valign(gtk::Align::Center);
         reset.set_valign(gtk::Align::Center);
-        row.add_suffix(&edit);
-        row.add_suffix(&reset);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        controls.set_valign(gtk::Align::Center);
+        controls.append(&edit);
+        controls.append(&reset);
+        row.add_suffix(&controls);
         rows.borrow_mut().push(row.downgrade());
         let parent = dialog.downgrade();
         let all_rows = rows.clone();
@@ -268,6 +278,7 @@ fn show(window: &adw::ApplicationWindow) {
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .max_content_height(360)
+        .min_content_width(390)
         .max_content_width(560)
         .propagate_natural_width(true)
         .propagate_natural_height(true)

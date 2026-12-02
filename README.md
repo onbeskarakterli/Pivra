@@ -40,8 +40,10 @@ file manager, or with `pivra /path/to/media` to browse its folder. Right-click
 media for file, viewing and playback actions. The information panel shows
 available metadata, and the thumbnail strip can filter photos and videos.
 Pivra supports secure Glycin photo decoding, EXIF orientation, cursor zoom
-and panning with an interactive minimap, and fullscreen slideshow. Format,
-animation and playback support depend on installed loaders and codecs.
+and panning with an interactive minimap, and fullscreen slideshow. JPEG and
+PNG have desktop file associations. Opening other admitted formats, including
+GIF, WebP and APNG, depends on installed secure loaders. Video playback depends
+on installed codecs. [Image format coverage](docs/architecture/IMAGE_FORMAT_SUPPORT.md)
 
 | Shortcut | Action |
 | --- | --- |
@@ -69,9 +71,20 @@ No transition.
 adds image comparison, thumbnail multi-selection, grouped file operations
 and Undo, sorting, clipboard actions, video speed control and frame export.
 Copy To and Move To offer an explicit Overwrite choice for existing files.
-The development shortcuts include Ctrl+Shift+C for comparison, Ctrl+C for
-file clipboard contents, Ctrl+Z for Undo and S to save the current video frame
-as a PNG beside the video.
+The second development batch adds still-image rotation, mirroring, crop,
+resize and new-file PNG/JPEG export, plus batch conversion. It also adds video
+A–B loops, recent media, favorite folders, editable shortcuts, slideshow
+shuffle and transition duration, and touchpad pinch zoom.
+
+| Default development shortcut | Action |
+| --- | --- |
+| Ctrl+Shift+C | Compare two still images |
+| Ctrl+C | Copy selected files to the desktop clipboard |
+| Ctrl+Z | Undo the latest reversible file operation |
+| S | Save the current video frame as PNG beside the video |
+| R / Shift+R | Rotate the current still image clockwise / counterclockwise |
+| A / B | Set the current video's A–B loop endpoints |
+
 [Development features and acceptance checklist](docs/development/V0.2.9_FEATURES.md) ·
 [Development guide](docs/development/README.md)
 The [validation record](docs/releases/PIVRA_V0.2.8_RC_VALIDATION.md) tracks
@@ -79,10 +92,12 @@ the evidence and distribution status for v0.2.8.
 
 ## Limitations
 
-Pivra is a viewer. Editing, batch conversion and complete HDR/ICC workflows
-remain outside the current release. The still-image budget is 64 MP, 32,768
-pixels per edge and 64 MiB input, with additional limits for animation. DNG
-requires the optional experimental decoder and explicit opt-in. The stable AUR package does not ship that helper.
+Still-image editing and batch conversion are unreleased. The regular
+still-image budget is up to 64 MP, 32,768 pixels per edge and 64 MiB input,
+with additional limits for animation. DNG requires the optional experimental
+decoder and explicit opt-in. The stable AUR package leaves that helper disabled.
+Complete HDR output and color-managed editing remain open.
+[Color management roadmap](docs/architecture/COLOR_MANAGEMENT_AND_HDR_ROADMAP.md)
 
 Eligible BT.709 SDR video uses the OpenGL color adapter, with recorded native
 AMD acceptance. Intel/NVIDIA, Vulkan interoperability and native HDR

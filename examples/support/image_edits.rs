@@ -1,6 +1,8 @@
 //! Production GTK crop and orientation actions over controlled decoder data.
 
 use super::*;
+use adw::prelude::MessageDialogExt;
+use gtk::gdk_pixbuf;
 
 pub(super) fn run(app: &adw::Application) {
     let folder = tempfile::tempdir().unwrap();
@@ -8,7 +10,11 @@ pub(super) fn run(app: &adw::Application) {
     let other = folder.path().join("other.png");
     let original = b"controlled image source";
     std::fs::write(&source, original).unwrap();
-    std::fs::write(&other, original).unwrap();
+    std::fs::write(
+        &other,
+        include_bytes!("../../tests/fixtures/images/wide.png"),
+    )
+    .unwrap();
     let file = input::OpenedFile::from_file(&gio::File::for_path(&source)).unwrap();
     window::build(app, &Default::default(), Some(file));
     let owner = app
@@ -107,6 +113,28 @@ pub(super) fn run(app: &adw::Application) {
     dialog.close();
     assert_eq!(size(), Some((64, 32)));
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
+    action("save-image").activate(None);
+    let confirm = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|dialog| dialog.downcast::<adw::MessageDialog>().ok())
+        .find(|dialog| {
+            dialog.is_visible()
+                && dialog.heading().as_deref() == Some("Replace the Original Image?")
+        })
+        .unwrap();
+    assert_eq!(gdk_pixbuf::Pixbuf::from_file(&other).unwrap().width(), 64);
+    confirm.response("replace");
+    wait(
+        "confirmed Save updates original with encoded dimensions",
+        || {
+            gdk_pixbuf::Pixbuf::from_file(&other)
+                .is_ok_and(|image| (image.width(), image.height()) == (32, 64))
+        },
+    );
+    wait("original save publishes and refreshes the viewer", || {
+        size() == Some((64, 32))
+    });
     owner.close();
     eprintln!(
         "PASS image orientation actions, crop ratio, Escape, Apply, unchanged source, resize controls/cancel and navigation reset"
@@ -308,7 +336,7 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
     let config = glib::user_config_dir().join("pivra");
     std::fs::create_dir_all(&config).unwrap();
     let saved = config.join("shortcuts.conf");
-    std::fs::write(&saved, b"unknown\tF6\nrotate\tEscape\n").unwrap();
+    std::fs::write(&saved, b"unknown\tF6\nrotate\tEscape\ninfo\t<Control>s\n").unwrap();
     let file = input::OpenedFile::from_file(&gio::File::for_path(&source)).unwrap();
     window::build(app, &Default::default(), Some(file));
     let owner = app
@@ -356,6 +384,18 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
     wait("shortcut dialog provides room for action labels", || {
         settings.width() >= 500
     });
+    let saved_shortcut = named(settings.upcast_ref(), "shortcut-edit-save")
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    assert!(widgets(&saved_shortcut).iter().any(|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text().contains("Unassigned"))
+    }));
     let edit = named(settings.upcast_ref(), "shortcut-edit-rotate")
         .downcast::<gtk::Button>()
         .unwrap();
@@ -379,7 +419,7 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
         .emit_clicked();
     assert_eq!(
         std::fs::read_to_string(saved.clone()).unwrap().trim(),
-        "rotate\tj"
+        "info\t<Control>s\nrotate\tj"
     );
     settings.close();
     wait("viewer receives input again", || owner.is_active());

@@ -58,6 +58,19 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
         .build();
     group.append(&buttons);
     group.append(&compact);
+    let save = gtk::Button::from_icon_name("document-save-symbolic");
+    save.set_action_name(Some("win.save-image"));
+    save.set_tooltip_text(Some("Save Image"));
+    group.append(&save);
+    let files = gio::Menu::new();
+    files.append(Some("Save As…"), Some("win.save-image-as"));
+    files.append(Some("Discard Changes"), Some("win.discard-image-edits"));
+    let file_menu = gtk::MenuButton::builder()
+        .icon_name("document-save-as-symbolic")
+        .tooltip_text("Image File Actions")
+        .menu_model(&files)
+        .build();
+    group.append(&file_menu);
     let narrow = {
         let buttons = buttons.downgrade();
         let compact = compact.downgrade();

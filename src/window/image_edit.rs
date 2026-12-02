@@ -21,6 +21,9 @@ pub(super) const BATCH: &str = batch::ACTION;
 pub(super) const CROP: &str = crop::OPEN;
 pub(super) const RESIZE: &str = resize::ACTION;
 pub(super) const EXPORT: &str = save::ACTION;
+pub(super) const SAVE: &str = save::SAVE;
+pub(super) const SAVE_AS: &str = save::SAVE_AS;
+pub(super) const DISCARD: &str = save::DISCARD;
 
 pub(super) const TRANSFORM: &str = "transform-image";
 pub(super) const OPTIONS: [(&str, &str); 5] = [
@@ -95,6 +98,21 @@ pub(super) fn handle_key(
             | gdk::ModifierType::SUPER_MASK
             | gdk::ModifierType::META_MASK
             | gdk::ModifierType::HYPER_MASK);
+    if key.to_lower() == gdk::Key::s && relevant.contains(gdk::ModifierType::CONTROL_MASK) {
+        let action = match relevant - gdk::ModifierType::CONTROL_MASK {
+            state if state.is_empty() => SAVE,
+            gdk::ModifierType::SHIFT_MASK => SAVE_AS,
+            _ => return false,
+        };
+        if let Some(action) = window
+            .lookup_action(action)
+            .filter(|action| action.is_enabled())
+        {
+            action.activate(None);
+            return true;
+        }
+        return false;
+    }
     if key.to_lower() != gdk::Key::r
         || (!relevant.is_empty() && relevant != gdk::ModifierType::SHIFT_MASK)
         || crop::active(window)

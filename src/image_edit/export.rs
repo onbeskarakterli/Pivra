@@ -1,6 +1,9 @@
 //! Encodes edits from the existing decoded texture on a bounded worker.
 
 use super::Edit;
+use crate::image_cache::FileKey;
+#[path = "export/replacement.rs"]
+mod replacement;
 use crate::rename::move_no_replace;
 use gtk::{gdk, gdk_pixbuf, gio, glib, prelude::*};
 use std::{
@@ -188,11 +191,31 @@ pub fn write(
     write_with_policy(image, target, format, false, cancel)
 }
 
+pub fn write_original(
+    image: &gdk_pixbuf::Pixbuf,
+    expected: &FileKey,
+    format: Format,
+    cancel: &gio::Cancellable,
+) -> io::Result<()> {
+    write_output(image, &expected.path, format, false, Some(expected), cancel)
+}
+
 pub fn write_with_policy(
     image: &gdk_pixbuf::Pixbuf,
     target: &Path,
     format: Format,
     keep_both: bool,
+    cancel: &gio::Cancellable,
+) -> io::Result<()> {
+    write_output(image, target, format, keep_both, None, cancel)
+}
+
+fn write_output(
+    image: &gdk_pixbuf::Pixbuf,
+    target: &Path,
+    format: Format,
+    keep_both: bool,
+    original: Option<&FileKey>,
     cancel: &gio::Cancellable,
 ) -> io::Result<()> {
     cancelled(cancel)?;
@@ -205,23 +228,38 @@ pub fn write_with_policy(
     let directory = File::open(parent)?;
     let held = directory.metadata()?;
     let fd = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
-    let temporary = Temporary(
-        glib::mkdtemp(fd.join(".pivra-image-export-XXXXXX"))
+    let mut temporary = Temporary {
+        path: glib::mkdtemp(fd.join(".pivra-image-export-XXXXXX"))
             .ok_or_else(io::Error::last_os_error)?,
-    );
-    let staged = File::open(&temporary.0)?;
+        keep_original: false,
+    };
+    let staged = File::open(&temporary.path)?;
     let output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(temporary.0.join("image"))?;
-    let stream = gio::UnixOutputStream::take_fd(output.into());
+        .open(temporary.path.join("image"))?;
+    let stream = gio::UnixOutputStream::take_fd(output.try_clone()?.into());
     encode(image, format, &stream, cancel)?;
     stream.close(Some(cancel)).map_err(io::Error::other)?;
     cancelled(cancel)?;
     let current = fs::metadata(parent)?;
     if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
         return Err(io::Error::other("The destination folder changed"));
+    }
+    if let Some(expected) = original {
+        return replacement::publish(
+            &directory,
+            &fd,
+            &staged,
+            &mut temporary,
+            name,
+            target,
+            expected,
+            format,
+            &output,
+            cancel,
+        );
     }
     let mut candidate = name.to_owned();
     for suffix in 2..=1025 {
@@ -283,12 +321,18 @@ fn encode(
     result.map_err(io::Error::other)
 }
 
-struct Temporary(PathBuf);
+struct Temporary {
+    path: PathBuf,
+    keep_original: bool,
+}
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("image"));
-        let _ = fs::remove_dir(&self.0);
+        let _ = fs::remove_file(self.path.join("image"));
+        if !self.keep_original {
+            let _ = fs::remove_file(self.path.join("original"));
+            let _ = fs::remove_dir(&self.path);
+        }
     }
 }
 
@@ -340,6 +384,39 @@ mod tests {
             .is_err()
         );
         assert_eq!(fs::read(path).unwrap(), original);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn original_save_requires_unchanged_source_and_never_touches_cancelled_output() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("photo.png");
+        let image = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, 7, 13).unwrap();
+        image.fill(0x00ffff80);
+        let token = gio::Cancellable::new();
+        write(&image, &path, Format::Png, &token).unwrap();
+        let original = fs::read(&path).unwrap();
+        let key = FileKey::read(&path).unwrap();
+        let edited = image
+            .rotate_simple(gdk_pixbuf::PixbufRotation::Clockwise)
+            .unwrap();
+
+        let cancelled = gio::Cancellable::new();
+        cancelled.cancel();
+        assert!(write_original(&edited, &key, Format::Png, &cancelled).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        write_original(&edited, &key, Format::Png, &token).unwrap();
+        let result = gdk_pixbuf::Pixbuf::from_file(&path).unwrap();
+        assert_eq!((result.width(), result.height()), (13, 7));
+
+        let key = FileKey::read(&path).unwrap();
+        let external = b"replacement written by another program";
+        fs::write(&path, external).unwrap();
+        assert!(write_original(&edited, &key, Format::Png, &token).is_err());
+        assert_eq!(fs::read(&path).unwrap(), external);
+        let key = FileKey::read(&path).unwrap();
+        assert!(write_original(&edited, &key, Format::Png, &token).is_err());
+        assert_eq!(fs::read(&path).unwrap(), external);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 

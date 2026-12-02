@@ -17,6 +17,13 @@ pub struct FileKey {
     ctime: (i64, i64),
 }
 impl FileKey {
+    pub(crate) fn matches_regular(&self, metadata: &fs::Metadata, moved: bool) -> bool {
+        metadata.is_file()
+            && (self.dev, self.ino, self.len) == (metadata.dev(), metadata.ino(), metadata.len())
+            && self.mtime == (metadata.mtime(), metadata.mtime_nsec())
+            && (moved || self.ctime == (metadata.ctime(), metadata.ctime_nsec()))
+    }
+
     pub fn read(path: &Path) -> io::Result<Self> {
         let m = fs::metadata(path)?;
         if !m.is_file() {

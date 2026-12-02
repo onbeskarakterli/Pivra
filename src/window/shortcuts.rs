@@ -10,9 +10,11 @@ use std::{
 
 const SETTINGS: &str = "shortcuts.conf";
 // Window-dispatched commands whose default key has one owner.
-const COMMANDS: [(&str, &str, &str); 13] = [
+const COMMANDS: [(&str, &str, &str); 15] = [
     ("info", "Media Info", "i"),
     ("frame", "Save Video Frame", "s"),
+    ("save", "Save Image", "<Control>s"),
+    ("save-as", "Save Image As", "<Control><Shift>s"),
     ("rotate", "Rotate Clockwise", "r"),
     ("rotate-back", "Rotate Counterclockwise", "<Shift>r"),
     ("segment-start", "Set Loop Start", "a"),
@@ -94,7 +96,7 @@ fn legacy_alias(index: usize, default: Chord, pressed: Chord) -> bool {
 
 struct Bindings {
     defaults: [Chord; COMMANDS.len()],
-    current: [Chord; COMMANDS.len()],
+    current: [Option<Chord>; COMMANDS.len()],
 }
 
 impl Bindings {
@@ -103,14 +105,33 @@ impl Bindings {
             COMMANDS.map(|(_, _, text)| Chord::parse(text).expect("default accelerator"));
         let mut this = Self {
             defaults,
-            current: defaults,
+            current: defaults.map(Some),
         };
-        for (name, key) in text.lines().filter_map(|line| line.split_once('\t')) {
-            if let Some(index) = COMMANDS.iter().position(|entry| entry.0 == name)
-                && let Some(chord) = Chord::parse(key)
-                && this.validate(index, chord).is_ok()
+        let added = |index: usize| matches!(COMMANDS[index].0, "save" | "save-as");
+        // Apply existing custom bindings before assigning newly added defaults.
+        for index in 0..COMMANDS.len() {
+            if added(index) {
+                this.current[index] = None;
+            }
+        }
+        let entries = || text.lines().filter_map(|line| line.split_once('\t'));
+        for fresh in [false, true] {
+            for (name, key) in entries() {
+                if let Some(index) = COMMANDS.iter().position(|entry| entry.0 == name)
+                    && added(index) == fresh
+                    && let Some(chord) = Chord::parse(key)
+                    && this.validate(index, chord).is_ok()
+                {
+                    this.current[index] = Some(chord);
+                }
+            }
+        }
+        for index in 0..COMMANDS.len() {
+            if added(index)
+                && this.current[index].is_none()
+                && this.validate(index, defaults[index]).is_ok()
             {
-                this.current[index] = chord;
+                this.current[index] = Some(defaults[index]);
             }
         }
         this
@@ -124,8 +145,9 @@ impl Bindings {
             return Err(name);
         }
         if let Some(other) = self.current.iter().enumerate().find_map(|(other, bound)| {
-            let conflict = bound == &chord
-                || *bound == self.defaults[other] && legacy_alias(other, *bound, chord);
+            let conflict = bound.is_some_and(|bound| {
+                bound == chord || bound == self.defaults[other] && legacy_alias(other, bound, chord)
+            });
             (other != index && conflict).then_some(other)
         }) {
             return Err(COMMANDS[other].1);
@@ -142,9 +164,9 @@ impl Bindings {
             .iter()
             .zip(self.defaults)
             .zip(COMMANDS)
-            .filter(|((key, default), _)| **key != *default)
-            .map(|((key, _), (id, _, _))| {
-                format!("{id}\t{}\n", gtk::accelerator_name(key.0, key.1))
+            .filter_map(|((key, default), (id, _, _))| {
+                key.filter(|key| *key != default)
+                    .map(|key| format!("{id}\t{}\n", gtk::accelerator_name(key.0, key.1)))
             })
             .collect();
         places::save(SETTINGS, &text);
@@ -152,12 +174,12 @@ impl Bindings {
 
     fn translate(&self, pressed: Chord) -> Option<Option<Chord>> {
         if let Some(index) = self.current.iter().enumerate().find_map(|(index, key)| {
-            (key == &pressed && *key != self.defaults[index]).then_some(index)
+            (*key == Some(pressed) && pressed != self.defaults[index]).then_some(index)
         }) {
             return Some(Some(self.defaults[index]));
         }
         for (index, default) in self.defaults.iter().enumerate() {
-            if self.current[index] != *default
+            if self.current[index] != Some(*default)
                 && (pressed == *default || legacy_alias(index, *default, pressed))
             {
                 return None;
@@ -209,7 +231,7 @@ fn refresh(rows: &Rows) {
             if let Some(row) = row.upgrade() {
                 row.set_subtitle(&format!(
                     "Current {} · Default {}",
-                    bindings.current[index].label(),
+                    bindings.current[index].map_or_else(|| "Unassigned".into(), Chord::label),
                     bindings.defaults[index].label()
                 ));
             }
@@ -260,7 +282,7 @@ fn show(window: &adw::ApplicationWindow) {
                 let mut bindings = bindings.borrow_mut();
                 let key = bindings.defaults[index];
                 bindings.validate(index, key)?;
-                bindings.current[index] = key;
+                bindings.current[index] = Some(key);
                 bindings.save();
                 Ok::<_, &str>(())
             });
@@ -291,7 +313,7 @@ fn show(window: &adw::ApplicationWindow) {
     reset.connect_clicked(move |_| {
         BINDINGS.with(|bindings| {
             let mut bindings = bindings.borrow_mut();
-            bindings.current = bindings.defaults;
+            bindings.current = bindings.defaults.map(Some);
             bindings.save();
         });
         refresh(&rows);
@@ -342,7 +364,7 @@ fn capture(parent: &adw::MessageDialog, index: usize, rows: Rows) {
             BINDINGS.with(|bindings| {
                 let mut bindings = bindings.borrow_mut();
                 if bindings.validate(index, chord).is_ok() {
-                    bindings.current[index] = chord;
+                    bindings.current[index] = Some(chord);
                     bindings.save();
                 }
             });

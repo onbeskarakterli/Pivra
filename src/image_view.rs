@@ -76,6 +76,7 @@ pub(super) struct ImageView {
     filter: Rc<Cell<Resampling>>,
     zoom_wheel: Rc<Cell<bool>>,
     requested: Rc<RefCell<Option<PathBuf>>>,
+    decoded_key: Rc<RefCell<Option<pivra::image_cache::FileKey>>>,
     prefetch: Rc<RefCell<preload::State>>,
     phase: Rc<Cell<Phase>>,
     animation_generation: Rc<Cell<u64>>,
@@ -391,6 +392,7 @@ impl ImageView {
             prefetch,
             phase,
             requested: Rc::default(),
+            decoded_key: Rc::default(),
             filter,
             zoom_wheel,
             transform,
@@ -676,6 +678,11 @@ impl ImageView {
     #[allow(dead_code, reason = "Standalone view probes omit crop overlay")]
     pub(super) fn set_crop_active(&self, active: bool) {
         self.minimap.set_crop(active);
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image saving")]
+    pub(super) fn edit_key(&self) -> Option<pivra::image_cache::FileKey> {
+        self.decoded_key.borrow().clone()
     }
 
     fn present_edit(
@@ -997,6 +1004,7 @@ impl ImageView {
             state.queue = state.neighbors.clone().into();
         }
         self.requested.borrow_mut().take();
+        self.decoded_key.borrow_mut().take();
         if let Some(window) = self.window.upgrade() {
             Self::set_edit_ready(&window, false);
         }
@@ -1263,6 +1271,8 @@ impl ImageView {
         }
 
         self.requested.replace(Some(path.clone()));
+        self.decoded_key.borrow_mut().take();
+        let decoded_key = self.decoded_key.clone();
         self.mode_action.set_enabled(true);
         let window = self.window.clone();
         let picture = self.picture.downgrade();
@@ -1324,6 +1334,7 @@ impl ImageView {
                             preload::Output::Cached(texture, key) => (texture, Some(key)),
                             preload::Output::Raw(texture, key) => (texture, key),
                         };
+                        decoded_key.replace(key.clone());
                         let cost = texture_cost(decoded.width() as u32, decoded.height() as u32);
                         if let Some(information) = information.upgrade() {
                             information.image_ready(decoded.width(), decoded.height());

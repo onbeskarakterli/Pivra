@@ -151,6 +151,13 @@ fn populate(
                 None,
                 false,
             ));
+            for (label, action) in [
+                ("Save", image_edit::SAVE),
+                ("Save As…", image_edit::SAVE_AS),
+                ("Discard Changes", image_edit::DISCARD),
+            ] {
+                choices.append(&rows::action(window, menus, label, action, None, false));
+            }
             for (id, label) in image_edit::OPTIONS {
                 choices.append(&rows::action(
                     window,

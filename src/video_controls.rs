@@ -226,6 +226,7 @@ impl Controls {
             }
         });
         let speed = SpeedControl::new(window, stream.clone());
+        let segment = Segment::install(window, &position, scrubbing.clone());
         for child in [
             rewind.upcast_ref::<gtk::Widget>(),
             play.upcast_ref(),
@@ -235,12 +236,33 @@ impl Controls {
             mute.upcast_ref(),
             volume.upcast_ref(),
             speed.button.upcast_ref(),
+            segment.button.upcast_ref(),
             loop_button.upcast_ref(),
             fullscreen.upcast_ref(),
         ] {
             bar.append(child);
         }
-        let segment = Segment::install(window, &position, scrubbing.clone());
+        let fit_bar = {
+            let bar = bar.downgrade();
+            let volume = volume.downgrade();
+            move |width| {
+                if let (Some(bar), Some(volume)) = (bar.upgrade(), volume.upgrade()) {
+                    let narrow = width < 900;
+                    let margin = if narrow { 8 } else { 96 };
+                    bar.set_margin_start(margin);
+                    bar.set_margin_end(margin);
+                    bar.set_spacing(if narrow { 4 } else { 8 });
+                    volume.set_size_request(if narrow { 54 } else { 96 }, -1);
+                }
+            }
+        };
+        fit_bar(window.default_width());
+        window.connect_realize(move |window| {
+            if let Some(surface) = window.surface() {
+                let update = fit_bar.clone();
+                surface.connect_layout(move |_, width, _| update(width));
+            }
+        });
         let result = Self {
             slideshow: Rc::new(Cell::new(false)),
             bar,
@@ -273,7 +295,11 @@ impl Controls {
                 let media = refresh.stream.borrow().clone();
                 if let Some(media) = media.as_ref() {
                     // A paused fullscreen video keeps its controls visible.
-                    if !fullscreen || !media.is_playing() || refresh.speed.is_open() {
+                    if !fullscreen
+                        || !media.is_playing()
+                        || refresh.speed.is_open()
+                        || refresh.segment.is_open()
+                    {
                         refresh.bar.set_visible(true);
                     } else if !refresh.scrubbing.get()
                         && refresh.last_activity.get().elapsed() >= hide_after

@@ -38,6 +38,7 @@ impl Range {
 }
 
 pub(super) struct Segment {
+    pub button: gtk::MenuButton,
     stream: glib::WeakRef<gtk::MediaStream>,
     handlers: RefCell<Vec<glib::SignalHandlerId>>,
     timeline: glib::WeakRef<gtk::Scale>,
@@ -58,7 +59,24 @@ impl Segment {
         scrubbing: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         let actions = OPTIONS.map(|(name, _)| gio::SimpleAction::new(name, None));
+        let menu = gio::Menu::new();
+        for ((action, _), label) in OPTIONS
+            .into_iter()
+            .zip(["Set A", "Set B", "Clear A–B Loop"])
+        {
+            menu.append(Some(label), Some(&format!("win.{action}")));
+        }
+        let button = gtk::MenuButton::builder()
+            .name("video-segment-button")
+            .label("A–B")
+            .tooltip_text("A–B Loop")
+            .menu_model(&menu)
+            .visible(false)
+            .build();
+        button.add_css_class("flat");
+        button.set_size_request(44, -1);
         let state = Rc::new(Self {
+            button,
             stream: glib::WeakRef::new(),
             timeline: timeline.downgrade(),
             actions,
@@ -131,6 +149,12 @@ impl Segment {
         self.refresh();
     }
 
+    pub fn is_open(&self) -> bool {
+        self.button
+            .popover()
+            .is_some_and(|popover| popover.is_visible())
+    }
+
     pub fn active(&self) -> bool {
         !self.suspended.get()
             && self.range.get().endpoints().is_some()
@@ -147,6 +171,26 @@ impl Segment {
                 .upgrade()
                 .is_some_and(|stream| available(&stream));
         let range = self.range.get();
+        if !available {
+            self.button.popdown();
+        }
+        self.button.set_visible(available);
+        let active = available && range.endpoints().is_some();
+        let start = available && range.start.is_some();
+        self.button
+            .set_label(if start && !active { "A •" } else { "A–B" });
+        self.button.set_tooltip_text(Some(if active {
+            "A–B Loop active"
+        } else if start {
+            "A marker set. Set B to repeat the segment."
+        } else {
+            "A–B Loop"
+        }));
+        self.button.set_css_classes(if active {
+            &["suggested-action"]
+        } else {
+            &["flat"]
+        });
         self.actions[0].set_enabled(available);
         self.actions[1].set_enabled(available && range.start.is_some());
         self.actions[2].set_enabled(available && range.start.is_some());

@@ -242,6 +242,31 @@ pub(super) fn run_segment(app: &adw::Application) {
     let bar = named(window.upcast_ref(), "video-speed-button")
         .parent()
         .unwrap();
+    let segment = named(window.upcast_ref(), "video-segment-button")
+        .downcast::<gtk::MenuButton>()
+        .unwrap();
+    assert_eq!(segment.parent().as_ref(), Some(&bar));
+    window.set_default_size(710, 540);
+    wait("seekable video bar fits the narrow allocation", || {
+        segment.is_mapped() && bar.margin_start() == 8
+    });
+    let segment_row = |label: &str| {
+        segment.popup();
+        let popup = segment.popover().unwrap();
+        wait("A–B action menu is mapped", || popup.is_mapped());
+        let label = widgets(popup.upcast_ref())
+            .into_iter()
+            .find(|w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|text| text.text() == label)
+            })
+            .unwrap();
+        let mut row = label.parent().unwrap();
+        while row.type_().name() != "GtkModelButton" {
+            row = row.parent().unwrap();
+        }
+        row
+    };
     let controls = widgets(&bar);
     let play = controls
         .iter()
@@ -278,8 +303,13 @@ pub(super) fn run_segment(app: &adw::Application) {
     }
     let rate_before = rate.state();
     seek_to(0.13, "0:01 /");
-    development_features::native_key("a");
-    wait("A selected", || action("video-loop-end").is_enabled());
+    let start = segment_row("Set A");
+    assert!(start.is_sensitive() && start.activate());
+    wait("A selected from native control", || {
+        action("video-loop-end").is_enabled() && segment.label().as_deref() == Some("A •")
+    });
+    segment.popdown();
+    window.present();
     seek_to(0., "0:00 /");
     action("video-loop-end").activate(None);
     assert_eq!(
@@ -291,6 +321,7 @@ pub(super) fn run_segment(app: &adw::Application) {
     wait("B selected", || {
         position.tooltip_text().as_deref() == Some("A–B Loop active")
     });
+    assert!(segment.has_css_class("suggested-action"));
     let repeat = controls
         .iter()
         .filter_map(|w| w.downcast_ref::<gtk::ToggleButton>())
@@ -316,9 +347,21 @@ pub(super) fn run_segment(app: &adw::Application) {
         Some("media-playback-start-symbolic")
     );
     assert!(repeat.is_active());
+    let clear = segment_row("Clear A–B Loop");
+    assert!(clear.is_sensitive() && clear.activate());
+    wait(
+        "toolbar clear resets the shared actions and visual state",
+        || {
+            !action("video-loop-clear").is_enabled()
+                && segment.label().as_deref() == Some("A–B")
+                && !segment.has_css_class("suggested-action")
+        },
+    );
+    action("video-loop-start").activate(None);
+    assert!(action("video-loop-clear").is_enabled());
     development_features::open_uri(&window, &photo);
     wait("navigation clears loop markers", || {
-        !action("video-loop-clear").is_enabled()
+        !action("video-loop-clear").is_enabled() && !segment.is_mapped()
     });
     window.close();
     eprintln!(

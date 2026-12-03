@@ -25,6 +25,9 @@ impl Folder {
 }
 
 const ACTION_CSS: &str = "
+    window.pivra-output-dialog .response-area { padding: 0; }
+    window.pivra-output-dialog .message-area { padding-bottom: 18px; }
+    window.pivra-output-dialog .message-area > .child { padding-left: 18px; padding-right: 18px; }
     .pivra-output-actions button.source { background-color: #1a5fb4; color: white; }
     .pivra-output-actions button.choose { background-color: #f8d458; color: #201600; }
     .pivra-output-actions button.cancel { background-color: #a51d2d; color: white; }
@@ -41,6 +44,9 @@ pub(super) fn buttons(dialog: &adw::MessageDialog, body: &gtk::Box) -> (gtk::But
     thread_local! {
         static STYLED: std::cell::RefCell<glib::WeakRef<gtk::gdk::Display>> = Default::default();
     }
+    // These dialogs use a custom action group, so the theme's empty
+    // response area must not reserve a second footer.
+    dialog.add_css_class("pivra-output-dialog");
     let display = body.display();
     STYLED.with_borrow_mut(|styled| {
         if styled.upgrade().as_ref() != Some(&display) {
@@ -56,6 +62,7 @@ pub(super) fn buttons(dialog: &adw::MessageDialog, body: &gtk::Box) -> (gtk::But
     });
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
     actions.set_homogeneous(true);
+    actions.set_margin_top(6);
     actions.add_css_class("pivra-output-actions");
     let [source, choose, cancel] = [
         ("Source Folder", "output-source-folder", "source"),

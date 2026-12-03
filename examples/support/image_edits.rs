@@ -1009,11 +1009,8 @@ pub(super) fn run_favorites(app: &adw::Application) {
             })
             .unwrap()
     };
-    let back = find("favorite-browser-back")
-        .downcast::<gtk::Button>()
-        .unwrap();
-    let parent = find("favorite-browser-parent")
-        .downcast::<gtk::Button>()
+    let title = find("favorite-browser-title")
+        .downcast::<gtk::Label>()
         .unwrap();
     let status = find("favorite-browser-status")
         .downcast::<gtk::Label>()
@@ -1022,11 +1019,23 @@ pub(super) fn run_favorites(app: &adw::Application) {
         .downcast::<gtk::ListView>()
         .unwrap();
     let size = || list.model().unwrap().n_items();
+    let activate = |index: u32| list.emit_by_name::<()>("activate", &[&index]);
+    let first = || {
+        widgets(list.upcast_ref())
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+            .find(|label| label.is_mapped())
+            .is_some_and(|label| label.text() == "...")
+    };
     row("Empty").emit_clicked();
     wait("empty folder feedback without opening media", || {
-        list.is_mapped() && status.label() == "No folders or supported media" && size() == 0
+        list.is_mapped()
+            && status.label() == "No folders or supported media"
+            && size() == 1
+            && first()
     });
-    back.emit_clicked();
+    activate(0);
+    wait("empty root returns to Favorites", || !list.is_mapped());
     let request_removal = || {
         row("Empty")
             .next_sibling()
@@ -1066,21 +1075,54 @@ pub(super) fn run_favorites(app: &adw::Application) {
             .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
             .any(|label| label.text() == "Favorite removed")
     });
-    row(photos.path().file_name().unwrap().to_str().unwrap()).emit_clicked();
-    wait(
-        "favorite root lists its immediate folder and one media file",
-        || list.is_mapped() && size() == 2,
-    );
-    assert!(!selected(&window, "root.png"));
-    list.emit_by_name::<()>("activate", &[&0u32]);
-    wait("subfolder lists child, photos, GIF and video", || {
-        size() == 5
+    let favorite = photos.path().file_name().unwrap().to_str().unwrap();
+    row(favorite).emit_clicked();
+    wait("favorite root lists Back, folder and media", || {
+        list.is_mapped() && title.text() == favorite && size() == 3 && first()
     });
-    list.emit_by_name::<()>("activate", &[&0u32]);
-    wait("nested child lists only its own photo", || size() == 1);
-    parent.emit_clicked();
-    wait("parent restores the folder list", || size() == 5);
-    list.emit_by_name::<()>("activate", &[&2u32]);
+    assert!(!selected(&window, "root.png"));
+    activate(1);
+    wait("subfolder lists Back, child, photos, GIF and video", || {
+        title.text() == "Album" && size() == 6
+    });
+    activate(1);
+    wait("nested child lists Back and its own photo", || {
+        title.text() == "Child" && size() == 2
+    });
+    activate(0);
+    wait("Back restores the previous directory", || {
+        title.text() == "Album" && size() == 6
+    });
+    activate(0);
+    wait("Back restores the original favorite", || {
+        title.text() == favorite && size() == 3
+    });
+    activate(0);
+    wait("Back from the original favorite stays in Favorites", || {
+        !list.is_mapped()
+    });
+    row(favorite).emit_clicked();
+    wait("favorite can be opened again", || {
+        list.is_mapped() && size() == 3
+    });
+    activate(1);
+    wait("subfolder available after reentering the root", || {
+        title.text() == "Album" && size() == 6
+    });
+    std::fs::rename(nested.join("Child"), photos.path().join("Moved")).unwrap();
+    std::os::unix::fs::symlink(empty.path(), nested.join("Child")).unwrap();
+    activate(1);
+    wait("stale symlinked child is rejected and retains Back", || {
+        title.text() == "Child"
+            && status.is_visible()
+            && status.label().starts_with("Could not open")
+            && size() == 1
+    });
+    activate(0);
+    wait("Back recovers after a failed folder request", || {
+        title.text() == "Album" && size() == 5
+    });
+    activate(2);
     wait(
         "explicit second photo opens into its immediate four-item catalog",
         || {

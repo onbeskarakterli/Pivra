@@ -173,7 +173,8 @@ pub(super) fn install(
                 .expect("local bookmark");
             open.set_tooltip_text(Some(&folder.to_string_lossy()));
             let browser = browser.clone();
-            open.connect_clicked(move |_| browser.open(folder.clone()));
+            let title = item.label.clone();
+            open.connect_clicked(move |_| browser.open(folder.clone(), title.clone()));
             let edit = gtk::Button::from_icon_name("document-edit-symbolic");
             edit.add_css_class("flat");
             edit.set_tooltip_text(Some("Rename Favorite"));

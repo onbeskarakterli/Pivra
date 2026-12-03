@@ -71,11 +71,12 @@ No transition.
 adds image comparison, thumbnail multi-selection, grouped file operations
 and Undo, sorting, clipboard actions, video speed control and frame export.
 Copy To and Move To offer an explicit Overwrite choice for existing files.
-The second development batch adds still-image rotation, mirroring, crop,
-resize, confirmed Save and new-file PNG/JPEG export, plus batch conversion in
-the marked-thumbnail menu. It also adds video
-A–B loops, recent media, favorite folders, editable shortcuts, slideshow
-shuffle and transition duration, and touchpad pinch zoom.
+Still-photo tools cover rotation, mirroring, crop, resize, Save, Save As
+and PNG/JPEG conversion. The thumbnail selection menu groups comparison,
+batch image processing, file operations and Copy Paths. Recent Media and
+Favorites share the empty window. Video A–B loops, editable shortcuts,
+slideshow shuffle and transition duration, and touchpad pinch zoom are
+also available on dev.
 
 | Default development shortcut | Action |
 | --- | --- |

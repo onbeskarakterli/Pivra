@@ -30,9 +30,9 @@ const OPERATIONS: [(&str, &str, &str, &str); 7] = [
     ("edit-cut-symbolic", "Crop Image", super::CROP, ""),
     ("zoom-fit-best-symbolic", "Resize Image…", super::RESIZE, ""),
     (
-        "edit-undo-symbolic",
-        "Undo Image Edit",
-        super::undo::ACTION,
+        "image-x-generic-symbolic",
+        "Convert Image…",
+        super::CONVERT,
         "",
     ),
 ];
@@ -49,6 +49,9 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, g
         let detailed_name = format!("win.{action}");
         let button = gtk::Button::from_icon_name(icon);
         button.set_tooltip_text(Some(label));
+        if action == super::CONVERT {
+            button.set_widget_name("convert-image-button");
+        }
         let target = (!target.is_empty()).then(|| target.to_variant());
         button.set_action_target_value(target.as_ref());
         button.set_action_name(Some(&detailed_name));
@@ -66,6 +69,11 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, g
     group.append(&compact);
     let saving = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     saving.set_widget_name("image-save-controls");
+    let undo = gtk::Button::from_icon_name("edit-undo-symbolic");
+    undo.set_widget_name("undo-image-edit-button");
+    undo.set_action_name(Some("win.undo-image-edit"));
+    undo.set_tooltip_text(Some("Undo Image Edit"));
+    saving.append(&undo);
     let save = gtk::Button::from_icon_name("document-save-symbolic");
     save.set_widget_name("save-image-button");
     save.set_action_name(Some("win.save-image"));
@@ -103,7 +111,6 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, g
     };
     update_save_as(&dirty);
     dirty.connect_notify_local(Some("state"), move |dirty, _| update_save_as(dirty));
-    files.append(Some("Convert Image…"), Some("win.convert-image"));
     files.append(Some("Discard Changes"), Some("win.discard-image-edits"));
     let file_menu = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
@@ -115,9 +122,19 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, g
     let narrow = {
         let buttons = buttons.downgrade();
         let compact = compact.downgrade();
+        let breakpoint = std::cell::Cell::new(890);
         move |width| {
             if let (Some(buttons), Some(compact)) = (buttons.upgrade(), compact.upgrade()) {
-                let narrow = width < 890;
+                // A window manager can clamp a shrink to the wide header's
+                // minimum before reporting the new width. Collapse at that
+                // measured limit as well as at the usual compact breakpoint.
+                if buttons.is_visible()
+                    && let Some(header) = buttons.ancestor(adw::HeaderBar::static_type())
+                {
+                    let minimum = header.measure(gtk::Orientation::Horizontal, -1).0;
+                    breakpoint.set(890.max(minimum.saturating_add(1)));
+                }
+                let narrow = width < breakpoint.get();
                 buttons.set_visible(!narrow);
                 compact.set_visible(narrow);
             }
@@ -127,7 +144,16 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, g
     window.connect_realize(move |window| {
         if let Some(surface) = window.surface() {
             let update = narrow.clone();
-            surface.connect_layout(move |_, width, _| update(width));
+            let owner = window.downgrade();
+            surface.connect_layout(move |_, _, _| {
+                let update = update.clone();
+                let owner = owner.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(window) = owner.upgrade() {
+                        update(window.width());
+                    }
+                });
+            });
         }
     });
     let update = {

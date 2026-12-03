@@ -271,8 +271,9 @@ pub(super) fn menu_hint(
 }
 
 pub(super) fn install(window: &adw::ApplicationWindow) -> gtk::Button {
-    let button = gtk::Button::from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic");
+    let button = gtk::Button::from_icon_name("input-keyboard-symbolic");
     button.set_tooltip_text(Some("Keyboard Shortcuts"));
+    button.update_property(&[gtk::accessible::Property::Label("Keyboard Shortcuts")]);
     button.set_widget_name("keyboard-shortcuts-button");
     let action = gtk::gio::SimpleAction::new("keyboard-shortcuts", None);
     let owner = window.downgrade();

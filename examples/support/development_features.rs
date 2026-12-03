@@ -2719,6 +2719,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
         let dialog = chooser(&window)
             .and_downcast::<adw::MessageDialog>()
             .unwrap();
+        super::image_edits::assert_output_layout(&dialog);
         let choices = widgets(dialog.upcast_ref());
         choices
             .iter()

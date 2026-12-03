@@ -4,6 +4,41 @@ use super::*;
 use adw::prelude::MessageDialogExt;
 use gtk::gdk_pixbuf;
 
+pub(super) fn assert_output_layout(dialog: &adw::MessageDialog) {
+    let rows = [
+        "output-source-folder",
+        "output-choose-folder",
+        "output-cancel",
+    ]
+    .map(|name| {
+        widgets(dialog.upcast_ref())
+            .into_iter()
+            .find(|widget| widget.widget_name() == name)
+            .unwrap()
+    });
+    wait("output buttons have native allocations", || {
+        rows.iter().all(|row| row.is_mapped() && row.height() > 0)
+    });
+    let bounds = rows.map(|row| row.compute_bounds(dialog).unwrap());
+    for pair in bounds.windows(2) {
+        let [before, after] = pair else {
+            unreachable!()
+        };
+        assert_eq!(before.width(), after.width());
+        assert_eq!(before.height(), after.height());
+        assert_eq!(before.x(), after.x());
+        assert!((after.y() - (before.y() + before.height()) - 6.).abs() <= 1.);
+    }
+    let cancel = bounds[2];
+    let right = dialog.width() as f32 - cancel.x() - cancel.width();
+    let bottom = dialog.height() as f32 - cancel.y() - cancel.height();
+    assert!(
+        (cancel.x() - 18.).abs() <= 2. && (right - 18.).abs() <= 2. && (bottom - 18.).abs() <= 2.,
+        "dialog content insets: left={}, right={right}, bottom={bottom}, cancel={cancel:?}",
+        cancel.x()
+    );
+}
+
 pub(super) fn run(app: &adw::Application) {
     let respond = |dialog: adw::MessageDialog, response: &str| {
         dialog.response(response);
@@ -76,6 +111,18 @@ pub(super) fn run(app: &adw::Application) {
         })
     }));
     let buttons = named("image-edit-buttons");
+    let convert_button = named("convert-image-button")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(
+        convert_button.action_name().as_deref(),
+        Some("win.convert-image")
+    );
+    assert_eq!(convert_button.parent().as_ref(), Some(&buttons));
+    assert_eq!(
+        buttons.last_child().as_ref(),
+        Some(convert_button.upcast_ref())
+    );
     let file_menu = named("image-file-actions")
         .downcast::<gtk::MenuButton>()
         .unwrap();
@@ -107,7 +154,13 @@ pub(super) fn run(app: &adw::Application) {
             compact.is_mapped() == narrow && buttons.is_mapped() != narrow && file_menu.is_mapped()
         });
         let file_actions = labels(&file_menu);
-        assert!(file_actions.iter().any(|label| label == "Convert Image…"));
+        assert!(!file_actions.iter().any(|label| label == "Convert Image…"));
+        assert!(
+            labels(&compact)
+                .iter()
+                .any(|label| label == "Convert Image…")
+        );
+        assert_eq!(convert_button.is_mapped(), !narrow);
         assert!(
             !file_actions
                 .iter()
@@ -128,9 +181,47 @@ pub(super) fn run(app: &adw::Application) {
     assert_eq!(zoom.next_sibling().as_ref(), Some(&scaling));
     assert_eq!(keyboard.next_sibling().as_ref(), Some(&saving));
     assert_eq!(saving.next_sibling().as_ref(), Some(&information));
-    assert_eq!(saving.first_child().unwrap(), named("save-image-button"));
+    let keyboard_button = keyboard.downcast::<gtk::Button>().unwrap();
+    assert_eq!(
+        keyboard_button.icon_name().as_deref(),
+        Some("input-keyboard-symbolic")
+    );
+    let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&keyboard_button));
+    assert!(theme.has_icon("input-keyboard-symbolic"));
+    let undo_button = named("undo-image-edit-button")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(
+        saving.first_child().as_ref(),
+        Some(undo_button.upcast_ref())
+    );
+    assert_eq!(
+        undo_button.next_sibling().unwrap(),
+        named("save-image-button")
+    );
+    assert_eq!(
+        undo_button.tooltip_text().as_deref(),
+        Some("Undo Image Edit")
+    );
+    assert!(!undo_button.is_sensitive());
     assert_eq!(saving.last_child().unwrap(), named("save-image-as-button"));
     assert!(!named("save-image-as-button").is_visible());
+    convert_button.emit_clicked();
+    let convert_dialog = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|dialog| dialog.downcast::<adw::MessageDialog>().ok())
+        .find(|dialog| dialog.is_visible() && dialog.heading().as_deref() == Some("Convert Image"))
+        .expect("header Convert opens options");
+    respond(convert_dialog, "cancel");
+    wait(
+        "full-width editing controls allocated after leaving compact mode",
+        || {
+            buttons.is_mapped()
+                && header.width()
+                    >= buttons.measure(gtk::Orientation::Horizontal, -1).0
+                        + file_menu.measure(gtk::Orientation::Horizontal, -1).0
+        },
+    );
     let initial = header.compute_bounds(&owner).unwrap();
     let changes = std::rc::Rc::new(std::cell::Cell::new(0));
     for widget in [&header, &buttons, file_menu.upcast_ref()] {
@@ -252,22 +343,39 @@ pub(super) fn run(app: &adw::Application) {
         .set_value(50.);
     respond(resize, "apply");
     assert_eq!(size(), Some((16, 16)));
-    let undo_button = widgets(&header)
-        .into_iter()
-        .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
-        .find(|button| button.tooltip_text().as_deref() == Some("Undo Image Edit"))
-        .unwrap();
-    assert!(undo_button.is_sensitive());
-    undo_button.emit_clicked();
+    wait("viewer active after Resize", || owner.is_active());
+    let click_undo = || {
+        let target = undo_button.upcast_ref::<gtk::Widget>();
+        wait("Undo button owns its visible click target", || {
+            owner.is_active()
+                && target.is_sensitive()
+                && target.compute_bounds(&owner).is_some_and(|bounds| {
+                    let x = f64::from((bounds.x() + bounds.width() * 0.5).round());
+                    let y = f64::from((bounds.y() + bounds.height() * 0.5).round());
+                    owner
+                        .pick(x, y, gtk::PickFlags::DEFAULT)
+                        .is_some_and(|widget| &widget == target || widget.is_ancestor(target))
+                })
+        });
+        super::video_mouse::click(&owner, target, "1", "1");
+    };
+    click_undo();
+    wait("header Undo restores crop dimensions", || {
+        size() == Some((32, 32))
+    });
     assert_eq!(size(), Some((32, 32)));
     assert_eq!(pixels(), cropped_pixels);
     action("transform-image").activate(Some(&"horizontal".to_variant()));
     assert!(undo_button.is_sensitive());
-    undo_button.emit_clicked();
-    assert_eq!(pixels(), cropped_pixels);
+    click_undo();
+    wait("header Undo restores the previous pixels", || {
+        pixels() == cropped_pixels
+    });
     action("transform-image").activate(Some(&"vertical".to_variant()));
-    undo_button.emit_clicked();
-    assert_eq!(pixels(), cropped_pixels);
+    click_undo();
+    wait("header Undo restores the previous pixels", || {
+        pixels() == cropped_pixels
+    });
     assert!(named("save-image-as-button").is_visible());
     // Reproduce the rest of the sequence through the actual window shortcut.
     wait("viewer focus after resize dialog", || owner.is_active());
@@ -277,6 +385,7 @@ pub(super) fn run(app: &adw::Application) {
     wait("Ctrl+Z restores clean baseline", || {
         size() == Some((64, 32))
             && !action("undo-image-edit").is_enabled()
+            && !action("save-image").is_enabled()
             && !named("save-image-as-button").is_visible()
             && owner
                 .title()
@@ -459,6 +568,7 @@ pub(super) fn run(app: &adw::Application) {
             dialog("Save As").is_some()
         });
         let target = dialog("Save As").unwrap();
+        assert_output_layout(&target);
         let child = |name| {
             widgets(target.upcast_ref())
                 .into_iter()
@@ -682,6 +792,9 @@ pub(super) fn run(app: &adw::Application) {
         selected(&owner, "renamed.png") && ready() && action("undo").is_enabled()
     });
     let baseline = size().unwrap();
+    assert!(!undo_button.is_sensitive());
+    undo_button.emit_clicked();
+    assert!(renamed.exists() && action("undo").is_enabled());
     action("transform-image").activate(Some(&"clockwise".to_variant()));
     assert_eq!(size(), Some((baseline.1, baseline.0)));
     let toolbar = named("pivra-header").downcast::<adw::HeaderBar>().unwrap();

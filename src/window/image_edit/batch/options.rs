@@ -5,7 +5,6 @@ use pivra::image_edit::export::{Format, MAX_EDGE, Size};
 use std::path::PathBuf;
 
 pub(super) struct Controls {
-    pub(super) content: gtk::Box,
     operation: Operation,
     format: gtk::DropDown,
     quality: gtk::SpinButton,
@@ -39,7 +38,7 @@ fn spin(min: f64, max: f64, value: f64) -> gtk::SpinButton {
 }
 
 impl Controls {
-    pub(super) fn new(operation: Operation, example: PathBuf) -> Self {
+    pub(super) fn new(operation: Operation, example: PathBuf) -> (gtk::Box, Self) {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let format = gtk::DropDown::from_strings(&["PNG (lossless)", "JPEG"]);
         let quality = spin(1., 100., 90.);
@@ -104,15 +103,17 @@ impl Controls {
         };
         content.append(&row("Filename conflicts", &collision));
         content.append(&preview);
-        Self {
+        (
             content,
-            operation,
-            format,
-            quality,
-            collision,
-            percent,
-            dimensions,
-        }
+            Self {
+                operation,
+                format,
+                quality,
+                collision,
+                percent,
+                dimensions,
+            },
+        )
     }
 
     pub(super) fn options(&self) -> Options {

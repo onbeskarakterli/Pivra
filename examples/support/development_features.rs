@@ -1081,7 +1081,6 @@ pub(super) fn context_menu(app: &adw::Application) {
             "Transfer",
             "Clipboard",
             "Convert Image…",
-            "Save As…",
             "Edit Image",
             "Zoom",
             "Display Mode",
@@ -2631,8 +2630,12 @@ pub(super) fn multi_selection(app: &adw::Application) {
             .nth(1)
             .unwrap()
             .set_value(50.);
-        dialog.response("continue");
-        dialog.close();
+        choices
+            .iter()
+            .find(|widget| widget.widget_name() == "output-choose-folder")
+            .and_then(|widget| widget.downcast_ref::<gtk::Button>())
+            .unwrap()
+            .emit_clicked();
         wait("Batch Convert opens the folder chooser", || {
             chooser(&window).is_some_and(|w| w.is_active())
         });
@@ -2685,17 +2688,24 @@ pub(super) fn multi_selection(app: &adw::Application) {
             let source = choices
                 .iter()
                 .find(|widget| widget.widget_name() == "output-source-folder")
-                .and_then(|widget| widget.downcast_ref::<gtk::CheckButton>())
+                .and_then(|widget| widget.downcast_ref::<gtk::Button>())
                 .unwrap();
-            source.set_active(true);
+            assert_eq!(
+                source.next_sibling().unwrap().widget_name(),
+                "output-choose-folder"
+            );
+            assert!(
+                choices
+                    .iter()
+                    .all(|widget| !widget.is::<gtk::CheckButton>())
+            );
             choices
                 .iter()
                 .filter_map(|widget| widget.downcast_ref::<gtk::DropDown>())
                 .nth(1)
                 .unwrap()
                 .set_selected(2);
-            dialog.response("continue");
-            dialog.close();
+            source.emit_clicked();
             let prompt = || {
                 chooser(&window)
                     .and_downcast::<adw::MessageDialog>()

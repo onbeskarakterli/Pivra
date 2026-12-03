@@ -42,11 +42,7 @@ pub(super) fn publish(
     if original {
         let mut signature = [0; 8];
         let count = source.read(&mut signature)?;
-        let same_format = match format {
-            Format::Png => count == 8 && signature == *b"\x89PNG\r\n\x1a\n",
-            Format::Jpeg(_) => count >= 3 && signature.starts_with(&[0xff, 0xd8, 0xff]),
-        };
-        if !same_format {
+        if !format.matches_signature(&signature[..count]) {
             return Err(io::Error::other(
                 "The original format cannot safely be replaced. Use Save As.",
             ));

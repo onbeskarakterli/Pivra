@@ -19,6 +19,9 @@ pub(super) const SAVE: &str = "save-image";
 pub(super) const SAVE_AS: &str = "save-image-as";
 pub(super) const DISCARD: &str = "discard-image-edits";
 
+#[path = "save_as.rs"]
+mod save_as;
+
 type Finished = Box<dyn FnOnce(bool)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,7 +98,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         for (name, enabled) in [
             (CONVERT, available),
             (SAVE, available && dirty),
-            (SAVE_AS, available),
+            (SAVE_AS, available && dirty),
             (DISCARD, available && dirty),
         ] {
             if let Some(action) = window
@@ -127,7 +130,7 @@ pub(super) fn request(
     window: &adw::ApplicationWindow,
     view: &ImageView,
     notify: Rc<Undo>,
-    mut kind: Kind,
+    kind: Kind,
     finished: Finished,
 ) {
     use super::session::{BUSY, DIRTY, set, state};
@@ -140,7 +143,7 @@ pub(super) fn request(
         finished(false);
         return;
     }
-    if kind == Kind::Save && !state(window, DIRTY) {
+    if matches!(kind, Kind::Save | Kind::SaveAs) && !state(window, DIRTY) {
         finished(false);
         return;
     }
@@ -178,7 +181,7 @@ pub(super) fn request(
     };
     if kind == Kind::Save
         && let Some(format) = original_format(&output.source)
-        && let Some(key) = verified_key.filter(|key| key.path == output.source)
+        && let Some(key) = verified_key.clone().filter(|key| key.path == output.source)
     {
         let dialog = adw::MessageDialog::new(
             Some(window),
@@ -218,10 +221,11 @@ pub(super) fn request(
         dialog.present();
         return;
     }
-    if kind == Kind::Save {
-        kind = Kind::SaveAs;
+    if matches!(kind, Kind::Save | Kind::SaveAs) {
+        save_as::show(window, output, verified_key, notify, finished);
+    } else {
+        format_dialog(window, output, kind, notify, finished);
     }
-    format_dialog(window, output, kind, notify, finished);
 }
 
 fn format_dialog(
@@ -260,8 +264,6 @@ fn format_dialog(
         options.set_visible(select.selected() == 1);
         alpha.set_visible(select.selected() == 1);
     });
-    let source_folder =
-        (kind == Kind::SaveAs).then(|| super::destination::append_choices(&body, &dialog));
     dialog.set_extra_child(Some(&body));
     let reply = std::cell::RefCell::new(Some((output, finished)));
     let owner = window.downgrade();
@@ -278,14 +280,7 @@ fn format_dialog(
         } else {
             Format::Png
         };
-        if source_folder
-            .as_ref()
-            .is_some_and(gtk::CheckButton::is_active)
-        {
-            save_in_source(&window, output, format, notify.clone(), finished);
-        } else {
-            choose_destination(&window, output, format, kind, notify.clone(), finished);
-        }
+        choose_destination(&window, output, format, kind, notify.clone(), finished);
     });
     dialog.present();
 }
@@ -324,85 +319,6 @@ pub(super) fn choose(
         notify,
         Box::new(|_| {}),
     );
-}
-
-fn save_in_source(
-    window: &adw::ApplicationWindow,
-    output: Output,
-    format: Format,
-    notify: Rc<Undo>,
-    finished: Finished,
-) {
-    let Some(directory) = super::destination::Folder::Source
-        .for_source(&output.source)
-        .ok()
-    else {
-        notify.notify("The source has no local containing folder");
-        finished(false);
-        return;
-    };
-    let dialog = adw::MessageDialog::new(
-        Some(window),
-        Some("Save in Source Folder"),
-        Some(&directory.to_string_lossy()),
-    );
-    dialog.set_destroy_with_parent(true);
-    dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
-    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-    dialog.set_close_response("cancel");
-    let name = gtk::Entry::new();
-    name.set_widget_name("output-source-filename");
-    let stem = output
-        .source
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let stem: String = stem
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(48)
-        .collect();
-    name.set_text(&format!("{stem}-edited.{}", format.extension()));
-    name.set_activates_default(true);
-    dialog.set_default_response(Some("save"));
-    let owner = window.downgrade();
-    let reply = std::cell::RefCell::new(Some((output, finished)));
-    let field = name.clone();
-    dialog.connect_response(None, move |_, response| {
-        let Some((output, finished)) = reply.borrow_mut().take() else {
-            return;
-        };
-        let Some(window) = owner.upgrade().filter(|_| response == "save") else {
-            finished(false);
-            return;
-        };
-        let Some(target) = super::destination::source_filename(&output.source, &field.text())
-            .filter(|target| format.accepts(target))
-        else {
-            notify.notify(&format!(
-                "Enter a filename ending in .{}",
-                format.extension()
-            ));
-            finished(false);
-            return;
-        };
-        let Some(permit) = export::Permit::acquire() else {
-            notify.notify("Another image export is in progress");
-            finished(false);
-            return;
-        };
-        run(
-            &window,
-            output,
-            Destination::New(target),
-            format,
-            permit,
-            notify.clone(),
-            finished,
-        );
-    });
-    dialog.set_extra_child(Some(&name));
-    dialog.present();
 }
 
 fn choose_destination(

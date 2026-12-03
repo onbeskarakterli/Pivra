@@ -126,11 +126,9 @@ fn populate(
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
     if editable_image && !video && !slideshow::active(window) {
-        for (label, action) in [
-            ("Convert Image…", image_edit::CONVERT),
-            ("Save As…", image_edit::SAVE_AS),
-        ] {
-            add(label, action);
+        add("Convert Image…", image_edit::CONVERT);
+        if image_edit::session::state(window, image_edit::session::DIRTY) {
+            add("Save As…", image_edit::SAVE_AS);
         }
         append_cascade(&content, menus, "Edit Image", "edit-image", |choices| {
             choices.append(&rows::action(

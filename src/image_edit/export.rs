@@ -167,6 +167,46 @@ pub enum Format {
 }
 
 impl Format {
+    pub fn inspect_original(expected: &FileKey) -> io::Result<Option<Self>> {
+        use io::Read;
+        // A replaced input or a non-regular object must not drive the encoder.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(0x800) // Linux O_NONBLOCK
+            .open(&expected.path)?;
+        if !expected.matches_regular(&file.metadata()?, false) {
+            return Err(io::Error::other("The original changed since it was opened"));
+        }
+        let mut header = [0; 8];
+        match file.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        if !expected.matches_regular(&file.metadata()?, false) {
+            return Err(io::Error::other(
+                "The original changed while checking its format",
+            ));
+        }
+        Ok([Self::Png, Self::Jpeg(90)]
+            .into_iter()
+            .find(|format| format.accepts(&expected.path) && format.matches_signature(&header)))
+    }
+
+    fn matches_signature(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            Self::Jpeg(_) => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg(_) => "JPEG",
+        }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             Self::Png => "png",
@@ -420,6 +460,24 @@ impl Drop for Temporary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_save_as_format_requires_verified_bytes_and_matching_extension() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, fixture, expected) in [
+            ("photo.png", "wide.png", Some(Format::Png)),
+            ("photo.jpeg", "no-exif.jpg", Some(Format::Jpeg(90))),
+            ("mismatched.jpg", "wide.png", None),
+            ("unsupported.bmp", "wide.png", None),
+        ] {
+            let path = temp.path().join(name);
+            fs::copy(Path::new("tests/fixtures/images").join(fixture), &path).unwrap();
+            let key = FileKey::read(&path).unwrap();
+            assert_eq!(Format::inspect_original(&key).unwrap(), expected);
+            fs::write(&path, b"changed").unwrap();
+            assert!(Format::inspect_original(&key).is_err());
+        }
+    }
 
     #[test]
     fn failed_or_cancelled_encoding_never_displaces_an_approved_output() {

@@ -123,7 +123,7 @@ fn configure(
     let Some(example) = candidates.next() else {
         return;
     };
-    let controls = Controls::new(operation, example.clone());
+    let (content, controls) = Controls::new(operation, example.clone());
     let eligible = candidates.count() + 1;
     let mut body = format!(
         "{eligible} supported file types out of {} selected. Unsupported and animated media are skipped.",
@@ -136,28 +136,40 @@ JPEG and PNG are re-encoded in sRGB with orientation applied and embedded metada
     }
     let dialog = adw::MessageDialog::new(Some(window), Some(title), Some(&body));
     dialog.set_destroy_with_parent(true);
-    dialog.add_responses(&[("cancel", "Cancel"), ("continue", "Choose Destination…")]);
+    dialog.add_response("cancel", "Cancel");
     dialog.set_close_response("cancel");
-    dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
-    let source_folder = destination::append_choices(&controls.content, &dialog);
-    dialog.set_extra_child(Some(&controls.content));
-    let paths = std::cell::RefCell::new(Some(paths));
-    let owner = window.downgrade();
-    dialog.connect_response(None, move |_, response| {
-        let Some(paths) = paths.borrow_mut().take() else {
-            return;
-        };
-        if response == "continue"
-            && let Some(window) = owner.upgrade()
-        {
+    let (source, picker) = destination::buttons(&content);
+    dialog.set_extra_child(Some(&content));
+    let paths = Rc::new(std::cell::RefCell::new(Some(paths)));
+    let select = {
+        let dialog = dialog.downgrade();
+        let owner = window.downgrade();
+        move |source: bool| {
+            let (Some(window), Some(dialog)) = (owner.upgrade(), dialog.upgrade()) else {
+                return;
+            };
             let options = controls.options();
-            if source_folder.is_active() {
+            if let Operation::Resize(Resize::Exact(size)) = options.operation
+                && !size.valid()
+            {
+                dialog.set_body("Choose dimensions within the 24 MP output limit.");
+                return;
+            }
+            let Some(paths) = paths.borrow_mut().take() else {
+                return;
+            };
+            dialog.close();
+            if source {
                 start(&window, paths, Folder::Source, options, notify.clone());
             } else {
                 choose(&window, paths, options, notify.clone());
             }
         }
-    });
+    };
+    let select = Rc::new(select);
+    let in_source = select.clone();
+    source.connect_clicked(move |_| in_source(true));
+    picker.connect_clicked(move |_| select(false));
     dialog.present();
 }
 

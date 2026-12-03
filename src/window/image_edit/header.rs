@@ -63,7 +63,22 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
     save.set_tooltip_text(Some("Save Image"));
     group.append(&save);
     let files = gio::Menu::new();
-    files.append(Some("Save As…"), Some("win.save-image-as"));
+    let save_as = gio::Menu::new();
+    menu.append_section(None, &save_as);
+    files.append_section(None, &save_as);
+    let dirty = window
+        .lookup_action(super::session::DIRTY)
+        .expect("image edit state");
+    let update_save_as = move |dirty: &gio::Action| {
+        let edited = dirty.state().and_then(|state| state.get::<bool>()) == Some(true);
+        if edited && save_as.n_items() == 0 {
+            save_as.append(Some("Save As…"), Some("win.save-image-as"));
+        } else if !edited && save_as.n_items() != 0 {
+            save_as.remove_all();
+        }
+    };
+    update_save_as(&dirty);
+    dirty.connect_notify_local(Some("state"), move |dirty, _| update_save_as(dirty));
     files.append(Some("Convert Image…"), Some("win.convert-image"));
     files.append(Some("Discard Changes"), Some("win.discard-image-edits"));
     let file_menu = gtk::MenuButton::builder()

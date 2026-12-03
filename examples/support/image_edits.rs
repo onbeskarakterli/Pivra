@@ -12,7 +12,7 @@ pub(super) fn run(app: &adw::Application) {
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("photo.png");
     let other = folder.path().join("other.png");
-    let original = b"controlled image source";
+    let original = include_bytes!("../../tests/fixtures/images/wide.png");
     std::fs::write(&source, original).unwrap();
     std::fs::write(
         &other,
@@ -65,16 +65,23 @@ pub(super) fn run(app: &adw::Application) {
         .filter_map(|widget| widget.downcast::<gtk::MenuButton>().ok())
         .find(|menu| menu.tooltip_text().as_deref() == Some("Edit Image"))
         .unwrap();
-    let labels = |menu: &gtk::MenuButton| {
-        let model = menu.menu_model().unwrap();
-        (0..model.n_items())
-            .filter_map(|index| {
-                model
-                    .item_attribute_value(index, "label", None)?
-                    .get::<String>()
-            })
-            .collect::<Vec<_>>()
-    };
+    fn labels_in_model(model: &gio::MenuModel) -> Vec<String> {
+        let mut labels = Vec::new();
+        for index in 0..model.n_items() {
+            if let Some(label) = model
+                .item_attribute_value(index, "label", None)
+                .and_then(|label| label.get::<String>())
+            {
+                labels.push(label);
+            }
+            if let Some(section) = model.item_link(index, "section") {
+                labels.extend(labels_in_model(&section));
+            }
+        }
+        labels
+    }
+    let labels = |menu: &gtk::MenuButton| labels_in_model(&menu.menu_model().unwrap());
+    assert!(!action("save-image-as").is_enabled());
     for (width, narrow) in [(1100, false), (810, true)] {
         owner.set_default_size(width, 720);
         wait("expected wide or compact image-edit layout", || {
@@ -86,7 +93,7 @@ pub(super) fn run(app: &adw::Application) {
             !file_actions
                 .iter()
                 .chain(labels(&compact).iter())
-                .any(|label| label.contains("Export Image"))
+                .any(|label| label.contains("Export Image") || label.contains("Save As"))
         );
     }
     owner.set_default_size(1100, 720);
@@ -214,8 +221,9 @@ pub(super) fn run(app: &adw::Application) {
     respond(decision(), "discard");
     wait("navigation resets temporary crop", || {
         selected(&owner, "other.png")
+            && ready()
             && size() == Some((64, 32))
-            && action("save-image-as").is_enabled()
+            && !action("save-image-as").is_enabled()
     });
     action("resize-image").activate(None);
     let dialog = gtk::Window::list_toplevels()
@@ -261,7 +269,7 @@ pub(super) fn run(app: &adw::Application) {
     );
     wait(
         "successful original save resumes the requested navigation",
-        || selected(&owner, "photo.png") && ready() && action("save-image-as").is_enabled(),
+        || selected(&owner, "photo.png") && ready() && !action("save-image-as").is_enabled(),
     );
     owner.present();
     wait(
@@ -276,6 +284,8 @@ pub(super) fn run(app: &adw::Application) {
         .find(|gesture| gesture.button() == 3)
         .unwrap();
     action("transform-image").activate(Some(&"clockwise".to_variant()));
+    assert!(labels(&file_menu).iter().any(|label| label == "Save As…"));
+    assert!(labels(&compact).iter().any(|label| label == "Save As…"));
     right_click.emit_by_name::<()>("pressed", &[&1i32, &30f64, &30f64]);
     let menu = widgets(image.upcast_ref())
         .into_iter()
@@ -350,58 +360,107 @@ pub(super) fn run(app: &adw::Application) {
         action("save-image-as").is_enabled()
     });
     assert_eq!(std::fs::read(&source).unwrap(), original);
-    action("save-image-as").activate(None);
-    respond(dialog("Save Image As").unwrap(), "cancel");
+    let save_dialog = |filename: &str, format: &str| {
+        wait("Save As filename is directly available", || {
+            dialog("Save As").is_some()
+        });
+        let target = dialog("Save As").unwrap();
+        let child = |name| {
+            widgets(target.upcast_ref())
+                .into_iter()
+                .find(|widget| widget.widget_name() == name)
+                .unwrap()
+        };
+        let entry = child("output-source-filename")
+            .downcast::<gtk::Entry>()
+            .unwrap();
+        let here = child("output-source-folder")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let choose = child("output-choose-folder")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert_eq!(here.next_sibling().as_ref(), Some(choose.upcast_ref()));
+        assert_eq!(entry.text(), filename);
+        assert!(
+            widgets(target.upcast_ref())
+                .iter()
+                .all(|widget| !widget.is::<gtk::DropDown>())
+        );
+        wait("original encoding is verified", || {
+            child("save-as-format")
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+                .contains(format)
+        });
+        (target, entry, here, choose)
+    };
+    development_features::open_uri(&owner, &other);
+    respond(decision(), "save-as");
+    let (cancelled, _, _, _) = save_dialog("photo.png", "File format: PNG");
+    respond(cancelled, "cancel");
     assert!(
         owner
             .title()
-            .is_some_and(|title| title.contains("photo.png *"))
+            .is_some_and(|title| title.starts_with("photo.png * —"))
     );
     action("save-image-as").activate(None);
-    respond(dialog("Save Image As").unwrap(), "continue");
-    wait("Save As opens a native chooser", || {
-        file_picker().is_some_and(|picker| picker.is_active())
-    });
-    development_features::native_key("Return");
-    let saved = folder.path().join("photo-edited.png");
-    wait(
-        "Save As writes the edited PNG and clears the current revision",
-        || {
-            gdk_pixbuf::Pixbuf::from_file(&saved)
-                .is_ok_and(|picture| (picture.width(), picture.height()) == (32, 64))
-                && owner
-                    .title()
-                    .is_some_and(|title| !title.contains("photo.png *"))
-        },
-    );
-    assert_eq!(std::fs::read(&source).unwrap(), original);
-    action("transform-image").activate(Some(&"horizontal".to_variant()));
-    let source_save = || {
-        action("save-image-as").activate(None);
-        let options = dialog("Save Image As").unwrap();
-        widgets(options.upcast_ref())
+    let (_save, entry, here, choose) = save_dialog("photo.png", "File format: PNG");
+    assert!(!here.is_sensitive() && choose.is_sensitive());
+    entry.set_text("photo.jpg");
+    assert!(!here.is_sensitive() && !choose.is_sensitive());
+    entry.set_text("photo.png");
+    let elsewhere = tempfile::tempdir().unwrap();
+    choose.emit_clicked();
+    let picker = || {
+        gtk::Window::list_toplevels()
             .into_iter()
-            .find(|widget| widget.widget_name() == "output-source-folder")
-            .and_downcast::<gtk::CheckButton>()
-            .unwrap()
-            .set_active(true);
-        respond(options, "continue");
-        wait("Source Folder opens only the filename dialog", || {
-            dialog("Save in Source Folder").is_some()
-        });
-        assert!(file_picker().is_none());
-        let target = dialog("Save in Source Folder").unwrap();
-        let entry = widgets(target.upcast_ref())
-            .into_iter()
-            .find(|widget| widget.widget_name() == "output-source-filename")
-            .and_downcast::<gtk::Entry>()
-            .unwrap();
-        (target, entry)
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .find(|chooser| {
+                chooser.is_active()
+                    && chooser.title().as_deref() == Some("Choose Save As Destination")
+            })
     };
-    let (collision, entry) = source_save();
-    entry.set_text("photo-edited.png");
+    wait("Save As opens a folder-only native chooser", || {
+        picker().is_some()
+    });
+    let picker = picker().unwrap();
+    development_features::native_key("ctrl+l");
+    wait("native folder chooser location entry", || {
+        gtk::prelude::GtkWindowExt::focus(&picker)
+            .is_some_and(|widget| widget.is::<gtk::Editable>())
+    });
+    gtk::prelude::GtkWindowExt::focus(&picker)
+        .and_downcast::<gtk::Editable>()
+        .unwrap()
+        .set_text(elsewhere.path().to_str().unwrap());
+    development_features::native_key("Return");
+    wait("original name can be used in a different folder", || {
+        gdk_pixbuf::Pixbuf::from_file(elsewhere.path().join("photo.png"))
+            .is_ok_and(|picture| (picture.width(), picture.height()) == (32, 64))
+            && !action("save-image-as").is_enabled()
+    });
+
+    action("transform-image").activate(Some(&"horizontal".to_variant()));
+    action("save-image-as").activate(None);
+    let (_save, entry, here, _) = save_dialog("photo.png", "File format: PNG");
+    entry.set_text("photo-custom.png");
+    assert!(here.is_sensitive());
+    here.emit_clicked();
+    let saved = folder.path().join("photo-custom.png");
+    wait(
+        "Source Folder writes directly without another filename chooser",
+        || saved.exists() && !action("save-image-as").is_enabled(),
+    );
+    assert!(dialog("Save As").is_none() && file_picker().is_none());
+
+    action("transform-image").activate(Some(&"vertical".to_variant()));
+    action("save-image-as").activate(None);
+    let (_save, entry, here, _) = save_dialog("photo.png", "File format: PNG");
+    entry.set_text("photo-custom.png");
     let existing = std::fs::read(&saved).unwrap();
-    respond(collision, "save");
+    here.emit_clicked();
     wait("conflicting Source Folder save finishes", || {
         action("save-image-as").is_enabled()
     });
@@ -411,16 +470,50 @@ pub(super) fn run(app: &adw::Application) {
             .title()
             .is_some_and(|title| title.contains("photo.png *"))
     );
-    let (chosen, entry) = source_save();
-    entry.set_text("photo-custom.png");
-    respond(chosen, "save");
-    wait("custom edited name in the exact source folder", || {
-        folder.path().join("photo-custom.png").exists()
-            && owner
-                .title()
-                .is_some_and(|title| !title.contains("photo.png *"))
-    });
     assert_eq!(std::fs::read(&source).unwrap(), original);
+    action("discard-image-edits").activate(None);
+
+    let jpeg = elsewhere.path().join("source.jpeg");
+    std::fs::copy("tests/fixtures/images/no-exif.jpg", &jpeg).unwrap();
+    development_features::open_uri(&owner, &jpeg);
+    wait("JPEG is ready to edit", || {
+        selected(&owner, "source.jpeg") && ready()
+    });
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
+    action("save-image-as").activate(None);
+    let (_save, entry, here, _) = save_dialog("source.jpeg", "File format: JPEG");
+    entry.set_text("saved.jpeg");
+    here.emit_clicked();
+    wait(
+        "JPEG saved with the original extension and a JPEG signature",
+        || {
+            std::fs::read(elsewhere.path().join("saved.jpeg"))
+                .is_ok_and(|bytes| bytes.starts_with(b"\xff\xd8\xff"))
+                && !action("save-image-as").is_enabled()
+        },
+    );
+
+    let other_format = elsewhere.path().join("source.bmp");
+    gdk_pixbuf::Pixbuf::from_file(&source)
+        .unwrap()
+        .savev(&other_format, "bmp", &[])
+        .unwrap();
+    development_features::open_uri(&owner, &other_format);
+    wait("unsupported encoder photo is ready to edit", || {
+        selected(&owner, "source.bmp") && ready()
+    });
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
+    action("save-image-as").activate(None);
+    let (unsupported, _, here, choose) =
+        save_dialog("source.bmp", "Saving in the original format is unsupported");
+    assert!(!here.is_sensitive() && !choose.is_sensitive());
+    respond(unsupported, "cancel");
+    assert!(
+        owner
+            .title()
+            .is_some_and(|title| title.contains("source.bmp *"))
+    );
+    action("discard-image-edits").activate(None);
     let video = std::env::args().find(|arg| arg.ends_with(".mp4")).unwrap();
     development_features::open_uri(&owner, std::path::Path::new(&video));
     wait("video retires the editing header", || {
@@ -892,11 +985,10 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
         hint(&menu, "context-action-rename-media").as_deref(),
         Some("(F2)")
     );
-    let (key, modifiers) = gtk::accelerator_parse("<Control><Shift>s").unwrap();
-    let save_as = format!("({})", gtk::accelerator_get_label(key, modifiers));
-    assert_eq!(
-        hint(&menu, "context-action-save-image-as").as_deref(),
-        Some(save_as.as_str())
+    assert!(
+        !widgets(menu.upcast_ref())
+            .iter()
+            .any(|widget| widget.widget_name() == "context-action-save-image-as")
     );
     assert!(
         !widgets(menu.upcast_ref())
@@ -1000,6 +1092,12 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
     assert_eq!(
         hint(&menu, "context-action-media-info").as_deref(),
         Some("(I)")
+    );
+    let (key, modifiers) = gtk::accelerator_parse("<Control><Shift>s").unwrap();
+    let expected = format!("({})", gtk::accelerator_get_label(key, modifiers));
+    assert_eq!(
+        hint(&menu, "context-action-save-image-as").as_deref(),
+        Some(expected.as_str())
     );
     assert_eq!(
         hint(&menu, "context-action-save-image").as_deref(),

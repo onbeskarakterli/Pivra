@@ -23,46 +23,38 @@ impl Folder {
     }
 }
 
-pub(super) fn append_choices(body: &gtk::Box, dialog: &adw::MessageDialog) -> gtk::CheckButton {
-    let title = gtk::Label::builder()
-        .label("Output Destination")
-        .xalign(0.)
-        .css_classes(["heading"])
+pub(super) fn buttons(body: &gtk::Box) -> (gtk::Button, gtk::Button) {
+    // MessageDialog's stock response row is adaptive. Put both immediate
+    // destinations in the same vertical line above its native Cancel response.
+    let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    actions.set_margin_top(6);
+    let source = gtk::Button::builder()
+        .label("Source Folder")
+        .name("output-source-folder")
+        .css_classes(["suggested-action"])
         .build();
-    let source = gtk::CheckButton::with_label("Source Folder");
-    source.set_widget_name("output-source-folder");
-    let other = gtk::CheckButton::with_label("Choose Destination…");
-    other.set_group(Some(&source));
-    other.set_active(true);
-    body.append(&title);
-    body.append(&source);
-    body.append(&other);
-    let dialog = dialog.downgrade();
-    source.connect_toggled(move |source| {
-        if let Some(dialog) = dialog.upgrade() {
-            dialog.set_response_label(
-                "continue",
-                if source.is_active() {
-                    "Continue"
-                } else {
-                    "Choose Destination…"
-                },
-            );
-        }
-    });
-    source
+    let choose = gtk::Button::builder()
+        .label("Choose Destination…")
+        .name("output-choose-folder")
+        .build();
+    actions.append(&source);
+    actions.append(&choose);
+    body.append(&actions);
+    (source, choose)
 }
 
-pub(super) fn source_filename(source: &Path, name: &str) -> Option<PathBuf> {
-    let name = name.trim();
-    let mut parts = Path::new(name).components();
+pub(super) fn filename(name: &str) -> Option<&Path> {
+    let path = Path::new(name);
+    let mut parts = path.components();
     let std::path::Component::Normal(filename) = parts.next()? else {
         return None;
     };
-    if parts.next().is_some() || filename != name || name.chars().any(char::is_control) {
-        return None;
-    }
-    Some(Folder::Source.for_source(source).ok()?.join(filename))
+    (parts.next().is_none()
+        && filename == name
+        && name.len() <= 255
+        && !name.trim().is_empty()
+        && !name.chars().any(char::is_control))
+    .then_some(path)
 }
 
 #[cfg(test)]
@@ -82,12 +74,10 @@ mod tests {
             Path::new("/media/b")
         );
         assert!(Folder::Source.for_source(Path::new("photo.jpg")).is_err());
-        assert_eq!(
-            source_filename(home, "edited ç.png").as_deref(),
-            Some(Path::new("/media/a/edited ç.png"))
-        );
+        assert_eq!(filename("edited ç.png"), Some(Path::new("edited ç.png")));
         for name in [
             "",
+            " ",
             ".",
             "..",
             "/absolute.png",
@@ -97,7 +87,7 @@ mod tests {
             "line\nbreak.png",
             "escape.png/",
         ] {
-            assert!(source_filename(home, name).is_none());
+            assert!(filename(name).is_none());
         }
     }
 }

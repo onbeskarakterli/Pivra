@@ -476,8 +476,12 @@ pub(super) fn run_recents(app: &adw::Application) {
 pub(super) fn run_favorites(app: &adw::Application) {
     let photos = tempfile::tempdir().unwrap();
     let empty = tempfile::tempdir().unwrap();
-    for name in ["1.png", "2.png"] {
-        std::fs::write(photos.path().join(name), b"controlled photo").unwrap();
+    let nested = photos.path().join("Album");
+    std::fs::create_dir_all(nested.join("Child")).unwrap();
+    std::fs::write(photos.path().join("root.png"), b"outer photo").unwrap();
+    std::fs::write(nested.join("Child/deeper.jpg"), b"deeper photo").unwrap();
+    for name in ["1.png", "2.png", "3.gif", "4.mp4", "notes.txt"] {
+        std::fs::write(nested.join(name), b"controlled media").unwrap();
     }
     let config = glib::user_config_dir().join("pivra");
     std::fs::create_dir_all(&config).unwrap();
@@ -504,30 +508,33 @@ pub(super) fn run_favorites(app: &adw::Application) {
         .downcast::<gtk::CheckButton>()
         .unwrap();
     let favorites = find("favorite-folders-panel");
-    wait("two equal place columns above their panels", || {
-        window.is_active()
-            && places.orientation() == gtk::Orientation::Horizontal
-            && places.first_child().unwrap().width() > 0
-            && places
-                .first_child()
-                .unwrap()
-                .width()
-                .abs_diff(places.last_child().unwrap().width())
-                <= 1
-            && favorites.is_mapped()
-    });
-    assert!(find("recent-media").prev_sibling().as_ref() == Some(&recent));
-    assert!(favorites.prev_sibling().as_ref() == Some(show.upcast_ref()));
-    assert!(favorites.width() <= 480);
-    assert!(
-        !widgets(window.upcast_ref())
-            .iter()
-            .any(|w| w.widget_name() == "favorite-folders-button")
+    let centered = |widget: &gtk::Widget| {
+        widget.compute_bounds(&window).is_some_and(|bounds| {
+            bounds.width() > 0.
+                && (bounds.x() + bounds.width() / 2. - window.width() as f32 / 2.).abs() <= 2.
+        })
+    };
+    let prefs = find("empty-media-preferences");
+    let history = find("recent-media");
+    let record = recent.clone().downcast::<gtk::CheckButton>().unwrap();
+    wait(
+        "single Favorite panel and independent checkbox row are centered",
+        || {
+            window.is_active()
+                && favorites.is_mapped()
+                && !history.is_mapped()
+                && centered(&favorites)
+                && centered(&prefs)
+        },
     );
+    assert_eq!(recent.parent().as_ref(), Some(&prefs));
+    assert_eq!(show.parent().as_ref(), Some(&prefs));
+    assert_eq!(recent.next_sibling().as_ref(), Some(show.upcast_ref()));
     assert!(show.is_active() && show.activate());
-    wait("favorites hidden without dropping the preference", || {
-        !favorites.is_visible() && show.is_mapped()
-    });
+    wait(
+        "both panels hidden while the controls stay centered",
+        || !places.is_mapped() && recent.is_mapped() && show.is_mapped() && centered(&prefs),
+    );
     assert_eq!(
         std::fs::read_to_string(config.join("show-favorites.conf"))
             .unwrap()
@@ -539,12 +546,39 @@ pub(super) fn run_favorites(app: &adw::Application) {
             .unwrap()
             .starts_with("Empty")
     );
+    if !record.is_active() {
+        assert!(record.activate());
+    }
+    window
+        .lookup_action("record-recent-media")
+        .unwrap()
+        .activate(Some(
+            &gio::File::for_path(nested.join("1.png")).uri().to_variant(),
+        ));
+    wait("single Recent panel is centered", || {
+        history.is_mapped() && centered(&history)
+    });
+    assert!(record.activate());
+    assert!(
+        history.is_mapped(),
+        "disabling recording preserves existing history"
+    );
     assert!(show.activate());
-    wait("favorites restored", || favorites.is_mapped());
+    window.set_default_size(1120, 800);
+    wait("both visible panels share equal width", || {
+        places.orientation() == gtk::Orientation::Horizontal
+            && history.is_mapped()
+            && favorites.is_mapped()
+            && favorites.width() > 0
+            && favorites.width().abs_diff(history.width()) <= 1
+            && favorites.width() <= 480
+            && centered(places.upcast_ref())
+    });
     window.set_default_size(620, 680);
-    wait("narrow window stacks both columns", || {
+    wait("narrow window stacks both panels", || {
         places.orientation() == gtk::Orientation::Vertical
     });
+    assert!(centered(&prefs));
     let add_folder = || {
         find("favorite-add-folder")
             .downcast::<gtk::Button>()
@@ -592,13 +626,24 @@ pub(super) fn run_favorites(app: &adw::Application) {
             })
             .unwrap()
     };
+    let back = find("favorite-browser-back")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    let parent = find("favorite-browser-parent")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    let status = find("favorite-browser-status")
+        .downcast::<gtk::Label>()
+        .unwrap();
+    let list = find("favorite-browser-entries")
+        .downcast::<gtk::ListView>()
+        .unwrap();
+    let size = || list.model().unwrap().n_items();
     row("Empty").emit_clicked();
-    wait("empty folder keeps the inline viewer", || {
-        window
-            .lookup_action("empty-folder")
-            .and_then(|action| action.state())
-            .is_some_and(|v| v.str() == empty.path().to_str())
+    wait("empty folder feedback without opening media", || {
+        list.is_mapped() && status.label() == "No folders or supported media" && size() == 0
     });
+    back.emit_clicked();
     row("Empty")
         .next_sibling()
         .unwrap()
@@ -608,16 +653,40 @@ pub(super) fn run_favorites(app: &adw::Application) {
         .emit_clicked();
     assert_eq!(std::fs::read_to_string(&store).unwrap().lines().count(), 1);
     row(photos.path().file_name().unwrap().to_str().unwrap()).emit_clicked();
-    wait("favorite opens first naturally ordered file", || {
-        selected(&window, "1.png") && window.lookup_action("next-media").unwrap().is_enabled()
+    wait(
+        "favorite root lists its immediate folder and one media file",
+        || list.is_mapped() && size() == 2,
+    );
+    assert!(!selected(&window, "root.png"));
+    list.emit_by_name::<()>("activate", &[&0u32]);
+    wait("subfolder lists child, photos, GIF and video", || {
+        size() == 5
     });
-    window.lookup_action("next-media").unwrap().activate(None);
-    wait("ordinary navigation in favorite folder", || {
-        selected(&window, "2.png")
-    });
+    list.emit_by_name::<()>("activate", &[&0u32]);
+    wait("nested child lists only its own photo", || size() == 1);
+    parent.emit_clicked();
+    wait("parent restores the folder list", || size() == 5);
+    list.emit_by_name::<()>("activate", &[&2u32]);
+    wait(
+        "explicit second photo opens into its immediate four-item catalog",
+        || {
+            selected(&window, "2.png")
+                && window
+                    .title()
+                    .is_some_and(|title| title.contains("4 candidates"))
+        },
+    );
+    window
+        .lookup_action("previous-media")
+        .unwrap()
+        .activate(None);
+    wait(
+        "same-window navigation goes to the first photo in the selected folder",
+        || selected(&window, "1.png"),
+    );
     window.close();
     eprintln!(
-        "PASS favorite persistence, duplicate protection, empty favorite, same-window open and navigation"
+        "PASS all empty-state panel combinations, favorite persistence, nested and empty browsing, exact selected media and its immediate catalog"
     );
 }
 

@@ -7,7 +7,7 @@ pub(super) fn install(
     viewport: &gtk::Box,
     viewer: &gtk::Box,
     controls: &gtk::Box,
-    favorites: (gtk::CheckButton, gtk::Box),
+    favorites: (gtk::CheckButton, gtk::Stack),
 ) {
     let button = gtk::Button::with_label("Open File");
     button.set_widget_name("open-file-button");
@@ -17,47 +17,78 @@ pub(super) fn install(
     button.add_css_class("pill");
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.append(&button);
+    let preferences = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    preferences.set_widget_name("empty-media-preferences");
+    preferences.set_halign(gtk::Align::Center);
+    content.append(&preferences);
     let places = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     places.set_widget_name("empty-media-places");
-    for (preference, panel) in [super::recent_media::install(window), favorites] {
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        column.set_valign(gtk::Align::Start);
-        column.append(&preference);
-        column.append(&panel);
+    let places_clamp = adw::Clamp::builder().child(&places).build();
+    let (record, recent) = super::recent_media::install(window);
+    let (show, favorites) = favorites;
+    let panels = [
+        (record, recent.upcast::<gtk::Widget>()),
+        (show, favorites.upcast()),
+    ];
+    for (preference, panel) in &panels {
+        preferences.append(preference);
         let clamp = adw::Clamp::builder()
             .maximum_size(480)
             .tightening_threshold(380)
-            .child(&column)
+            .child(panel)
+            .valign(gtk::Align::Start)
             .hexpand(true)
+            .build();
+        panel
+            .bind_property("visible", &clamp, "visible")
+            .sync_create()
             .build();
         places.append(&clamp);
     }
     let resize = {
-        let weak = places.downgrade();
-        move |width| {
-            if let Some(places) = weak.upgrade() {
-                let narrow = width < 720;
-                places.set_orientation(if narrow {
-                    gtk::Orientation::Vertical
-                } else {
-                    gtk::Orientation::Horizontal
-                });
-                places.set_homogeneous(!narrow);
-            }
+        let places = places.downgrade();
+        let clamp = places_clamp.downgrade();
+        let window = window.downgrade();
+        let panels = panels.map(|(_, panel)| panel.downgrade());
+        move || {
+            let (Some(places), Some(clamp), Some(window)) =
+                (places.upgrade(), clamp.upgrade(), window.upgrade())
+            else {
+                return;
+            };
+            let count = panels
+                .iter()
+                .filter(|panel| panel.upgrade().is_some_and(|p| p.get_visible()))
+                .count();
+            let width = window
+                .surface()
+                .map_or_else(|| window.default_width(), |surface| surface.width());
+            let side_by_side = count == 2 && width >= 720;
+            places.set_orientation(if side_by_side {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            });
+            places.set_homogeneous(side_by_side);
+            clamp.set_maximum_size(if side_by_side { 976 } else { 480 });
+            clamp.set_tightening_threshold(if side_by_side { 860 } else { 380 });
+            clamp.set_visible(count != 0);
         }
     };
-    resize(window.default_width());
+    for panel in [places.first_child(), places.last_child()]
+        .into_iter()
+        .flatten()
+    {
+        let resize = resize.clone();
+        panel.connect_visible_notify(move |_| resize());
+    }
+    resize();
     window.connect_realize(move |window| {
         if let Some(surface) = window.surface() {
-            let update = resize.clone();
-            surface.connect_layout(move |_, width, _| update(width));
+            let resize = resize.clone();
+            surface.connect_layout(move |_, _, _| resize());
         }
     });
-    let places_clamp = adw::Clamp::builder()
-        .maximum_size(976)
-        .tightening_threshold(860)
-        .child(&places)
-        .build();
     content.append(&places_clamp);
     let page = adw::StatusPage::builder()
         .icon_name("folder-open-symbolic")
@@ -66,25 +97,6 @@ pub(super) fn install(
         .hexpand(true)
         .vexpand(true)
         .build();
-    let folder = gio::SimpleAction::new_stateful("empty-folder", None, &"".to_variant());
-    folder.set_enabled(false);
-    let status = page.downgrade();
-    folder.connect_notify_local(Some("state"), move |action, _| {
-        if let Some(page) = status.upgrade() {
-            let state = action.state();
-            let path = state
-                .as_ref()
-                .and_then(|state| state.str())
-                .unwrap_or_default();
-            page.set_title(if path.is_empty() {
-                "Open a photo or video to get started"
-            } else {
-                "No supported media"
-            });
-            page.set_description((!path.is_empty()).then_some(path));
-        }
-    });
-    window.add_action(&folder);
     let version = gtk::Label::builder()
         .label(env!("CARGO_PKG_VERSION"))
         .css_classes(["caption", "dim-label"])
@@ -129,20 +141,7 @@ pub(super) fn install(
     window.add_action(&present);
 }
 
-pub(super) fn show_folder(window: &adw::ApplicationWindow, path: &str) {
-    if let Some(action) = window
-        .lookup_action("empty-folder")
-        .and_downcast::<gio::SimpleAction>()
-    {
-        action.set_state(&path.to_variant());
-    }
-}
-
 pub(super) fn update(window: &adw::ApplicationWindow, has_media: bool) {
-    if has_media {
-        show_folder(window, "");
-    }
-
     if let Some(action) = window
         .lookup_action("media-present")
         .and_downcast::<gio::SimpleAction>()

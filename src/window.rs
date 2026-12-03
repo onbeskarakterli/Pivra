@@ -42,6 +42,8 @@ mod compare_view;
 mod context_menu;
 #[path = "window/empty_state.rs"]
 mod empty_state;
+#[path = "window/favorite_browser.rs"]
+mod favorite_browser;
 #[path = "window/favorites.rs"]
 mod favorites;
 #[path = "window/folder_watch.rs"]
@@ -931,7 +933,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         viewer_row.append(view.widget());
         viewer_row.append(view.information_widget());
         viewport.prepend(&viewer_row);
-        let favorites = favorites::install(&window, &title, &context, &folder_watch, &view, &undo);
+        let favorites = favorites::install(&window, &undo);
         empty_state::install(&window, &viewport, &viewer_row, &groups, favorites);
         let info_button = gtk::ToggleButton::builder()
             .icon_name("help-about-symbolic")

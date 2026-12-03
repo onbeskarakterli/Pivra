@@ -1,20 +1,9 @@
 //! Lightweight local folder bookmarks and same-window catalog admission.
 
-use super::{
-    FileContext, FolderWatch, ImageView, display_selected, empty_state, places, undo::Undo,
-    update_title,
-};
+use super::{favorite_browser::Browser, places, undo::Undo};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::rc::Rc;
 
 const SETTINGS: &str = "favorite-folders.conf";
 const MAX: usize = 32;
@@ -82,151 +71,26 @@ thread_local! {
     };
 }
 
-struct OpenFolder {
-    window: glib::WeakRef<adw::ApplicationWindow>,
-    title: glib::WeakRef<adw::WindowTitle>,
-    context: Rc<RefCell<FileContext>>,
-    watch: Rc<RefCell<Option<Rc<FolderWatch>>>>,
-    view: ImageView,
-    undo: Rc<Undo>,
-    pending: RefCell<Option<Arc<AtomicBool>>>,
-}
-
-impl OpenFolder {
-    fn cancel(&self) {
-        if let Some(old) = self.pending.borrow_mut().take() {
-            old.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn select(self: &Rc<Self>, folder: PathBuf) {
-        self.cancel();
-        let token = Arc::new(AtomicBool::new(false));
-        self.pending.replace(Some(token.clone()));
-        let expected = self.context.borrow().revision;
-        let worker = token.clone();
-        let source = folder.clone();
-        let job = gio::spawn_blocking(move || first_candidate(&source, &worker));
-        let owner = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
-            let result = job.await;
-            let Some(owner) = owner.upgrade() else { return };
-            if token.load(Ordering::Relaxed) {
-                return;
-            }
-            owner.pending.borrow_mut().take();
-            if owner.context.borrow().revision != expected {
-                return;
-            }
-            let Some(window) = owner.window.upgrade().filter(|window| window.is_visible()) else {
-                return;
-            };
-            match result {
-                Ok(Ok(Some(path))) => gio::prelude::ActionGroupExt::activate_action(
-                    &window,
-                    "open-file",
-                    Some(&gio::File::for_path(path).uri().to_variant()),
-                ),
-                Ok(Ok(None)) => {
-                    let target = gio::File::for_path(&folder).uri().to_variant();
-                    if !super::image_edit::session::guard(
-                        &window,
-                        "show-empty-favorite",
-                        Some(&target),
-                    ) {
-                        owner.show_empty(&window, &folder);
-                    }
-                }
-                Ok(Err(error)) => owner
-                    .undo
-                    .notify(&format!("Could not open favorite folder · {error}")),
-                Err(_) => owner.undo.notify("Could not scan favorite folder"),
-            }
-        });
-    }
-
-    fn show_empty(&self, window: &adw::ApplicationWindow, folder: &Path) {
-        let Some(title) = self.title.upgrade() else {
-            return;
-        };
-        gio::prelude::ActionGroupExt::activate_action(window, "slideshow-stop", None);
-        if let Some(watch) = self.watch.borrow_mut().take() {
-            watch.stop();
-        }
-        let mut context = self.context.borrow_mut();
-        context.collection = pivra::catalog::MediaCollection::new(Vec::new());
-        context.own_rename = None;
-        context.suffix = None;
-        context.warning = false;
-        context.revision = context.revision.wrapping_add(1);
-        update_title(window, &title, &context);
-        display_selected(&self.view, &context);
-        empty_state::show_folder(window, &folder.to_string_lossy());
-    }
-}
-
-fn first_candidate(path: &Path, token: &AtomicBool) -> std::io::Result<Option<PathBuf>> {
-    let report = pivra::discovery::scan_directory(path, token)?;
-    let first = report
-        .collection
-        .items()
-        .first()
-        .map(|item| item.path().to_owned());
-    if first.is_none() && !report.issues.is_empty() {
-        return Err(std::io::Error::other("No readable media entries"));
-    }
-    Ok(first)
-}
-
 pub(super) fn install(
     window: &adw::ApplicationWindow,
-    title: &adw::WindowTitle,
-    context: &Rc<RefCell<FileContext>>,
-    watch: &Rc<RefCell<Option<Rc<FolderWatch>>>>,
-    view: &ImageView,
     undo: &Rc<Undo>,
-) -> (gtk::CheckButton, gtk::Box) {
-    let state = Rc::new(OpenFolder {
-        window: window.downgrade(),
-        title: title.downgrade(),
-        context: context.clone(),
-        watch: watch.clone(),
-        view: view.clone(),
-        undo: undo.clone(),
-        pending: RefCell::new(None),
-    });
-    let empty = gio::SimpleAction::new("show-empty-favorite", Some(glib::VariantTy::STRING));
-    let state_for_empty = Rc::downgrade(&state);
-    empty.connect_activate(move |_, value| {
-        if let Some(state) = state_for_empty.upgrade()
-            && let Some(window) = state.window.upgrade()
-            && let Some(folder) = value
-                .and_then(|value| value.str())
-                .and_then(|uri| gio::File::for_uri(uri).path())
-            && !super::image_edit::session::guard(&window, "show-empty-favorite", value)
-        {
-            state.show_empty(&window, &folder);
-        }
-    });
-    window.add_action(&empty);
-    let owner = Rc::downgrade(&state);
-    window.connect_close_request(move |_| {
-        if let Some(owner) = owner.upgrade() {
-            owner.cancel();
-        }
-        glib::Propagation::Proceed
-    });
-
+) -> (gtk::CheckButton, gtk::Stack) {
     let preference = gtk::CheckButton::with_label("Show Favorites");
     preference.set_widget_name("show-favorite-folders");
     preference.set_halign(gtk::Align::Center);
     preference.set_action_name(Some("win.show-favorites"));
+    let stack = gtk::Stack::builder()
+        .name("favorite-folders-panel")
+        .vhomogeneous(false)
+        .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    content.set_widget_name("favorite-folders-panel");
+    stack.add_named(&content, Some("favorites"));
+    let browser = Browser::new(window, &stack);
+    stack.set_visible_child_name("favorites");
     SHOW.with(|action| {
         window.add_action(action);
         action
-            .bind_property("state", &content, "visible")
+            .bind_property("state", &stack, "visible")
             .transform_to(|_, state: glib::Variant| state.get::<bool>())
             .sync_create()
             .build();
@@ -242,7 +106,7 @@ pub(super) fn install(
     add.add_css_class("flat");
     add.set_widget_name("favorite-add-folder");
     let owner = window.downgrade();
-    let notify = state.undo.clone();
+    let notify = undo.clone();
     add.connect_clicked(move |_| {
         let Some(window) = owner.upgrade() else {
             return;
@@ -284,6 +148,7 @@ pub(super) fn install(
     let rows = gtk::ListBox::new();
     rows.set_selection_mode(gtk::SelectionMode::None);
     rows.add_css_class("boxed-list");
+    let window = window.downgrade();
     FAVORITES.with(|store| {
         rows.bind_model(Some(store), move |item| {
             let record = item
@@ -306,12 +171,12 @@ pub(super) fn install(
                 .path()
                 .expect("local bookmark");
             open.set_tooltip_text(Some(&folder.to_string_lossy()));
-            let owner = state.clone();
-            open.connect_clicked(move |_| owner.select(folder.clone()));
+            let browser = browser.clone();
+            open.connect_clicked(move |_| browser.open(folder.clone()));
             let edit = gtk::Button::from_icon_name("document-edit-symbolic");
             edit.add_css_class("flat");
             edit.set_tooltip_text(Some("Rename Favorite"));
-            let owner = state.window.clone();
+            let owner = window.clone();
             let record = item.clone();
             edit.connect_clicked(move |_| {
                 if let Some(window) = owner.upgrade() {
@@ -344,7 +209,7 @@ pub(super) fn install(
         .child(&rows)
         .build();
     content.append(&scroll);
-    (preference, content)
+    (preference, stack)
 }
 
 fn rename_label(window: &adw::ApplicationWindow, favorite: &Favorite) {
@@ -384,7 +249,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn favorites_deduplicate_and_find_local_candidates() {
+    fn favorites_deduplicate_local_bookmarks() {
         let items = parse(
             "Fotoğraflar\tfile:///tmp/pictures\nDuplicate\tfile:///tmp/pictures\nRemote\thttps://example.invalid/",
         );
@@ -394,17 +259,6 @@ mod tests {
                 label: "Fotoğraflar".into(),
                 uri: "file:///tmp/pictures".into()
             }]
-        );
-        let folder = tempfile::tempdir().unwrap();
-        let token = AtomicBool::new(false);
-        assert!(first_candidate(folder.path(), &token).unwrap().is_none());
-        assert!(first_candidate(&folder.path().join("missing"), &token).is_err());
-        for name in ["10.png", "2.png"] {
-            std::fs::write(folder.path().join(name), b"candidate").unwrap();
-        }
-        assert_eq!(
-            first_candidate(folder.path(), &token).unwrap(),
-            Some(folder.path().join("2.png"))
         );
     }
 }

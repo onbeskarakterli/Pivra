@@ -56,6 +56,40 @@ pub(super) fn run(app: &adw::Application) {
                 && button.action_name().as_deref() == Some("win.transform-image")
         })
     }));
+    let buttons = named("image-edit-buttons");
+    let file_menu = named("image-file-actions")
+        .downcast::<gtk::MenuButton>()
+        .unwrap();
+    let compact = widgets(&header)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::MenuButton>().ok())
+        .find(|menu| menu.tooltip_text().as_deref() == Some("Edit Image"))
+        .unwrap();
+    let labels = |menu: &gtk::MenuButton| {
+        let model = menu.menu_model().unwrap();
+        (0..model.n_items())
+            .filter_map(|index| {
+                model
+                    .item_attribute_value(index, "label", None)?
+                    .get::<String>()
+            })
+            .collect::<Vec<_>>()
+    };
+    for (width, narrow) in [(1100, false), (810, true)] {
+        owner.set_default_size(width, 720);
+        wait("expected wide or compact image-edit layout", || {
+            compact.is_mapped() == narrow && buttons.is_mapped() != narrow && file_menu.is_mapped()
+        });
+        let file_actions = labels(&file_menu);
+        assert!(file_actions.iter().any(|label| label == "Convert Image…"));
+        assert!(
+            !file_actions
+                .iter()
+                .chain(labels(&compact).iter())
+                .any(|label| label.contains("Export Image"))
+        );
+    }
+    owner.set_default_size(1100, 720);
     let visibility_changes = std::rc::Rc::new(std::cell::Cell::new(0));
     let observed = visibility_changes.clone();
     header.connect_visible_notify(move |_| observed.set(observed.get() + 1));

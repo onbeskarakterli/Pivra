@@ -58,44 +58,7 @@ fn populate(menu: &gtk::Popover, window: &adw::ApplicationWindow, menus: &Rc<Men
             .build();
         content.append(&row);
     }
-    let can_batch = [
-        batch::ACTION,
-        batch::RESIZE,
-        batch::ROTATE,
-        batch::FLIP,
-        "batch-rename",
-        batch::SANITIZE,
-    ]
-    .into_iter()
-    .any(enabled);
-    if can_batch {
-        context_menu::append_scoped_cascade(&content, menus, "Batch", "batch", |choices, scope| {
-            let row = |title, name| {
-                if enabled(name) {
-                    choices.append(&rows::action(window, scope, title, name, None, true));
-                }
-            };
-            row("Convert…", batch::ACTION);
-            row("Resize…", batch::RESIZE);
-            for (title, id, action, options) in [
-                ("Rotate", "batch-rotate", batch::ROTATE, batch::ROTATIONS),
-                ("Flip", "batch-flip", batch::FLIP, batch::FLIPS),
-            ] {
-                if enabled(action) {
-                    context_menu::add_submenu(
-                        choices,
-                        window,
-                        scope,
-                        title,
-                        id,
-                        action,
-                        options.iter().copied(),
-                    );
-                }
-            }
-            row("Rename…", "batch-rename");
-            row("Remove Metadata…", batch::SANITIZE);
-        });
+    if append_batch(&content, window, menus) {
         separator();
     }
     for (title, name) in [
@@ -127,6 +90,85 @@ fn populate(menu: &gtk::Popover, window: &adw::ApplicationWindow, menus: &Rc<Men
         .child(&content)
         .build();
     menu.set_child(Some(&scroll));
+}
+
+/// Add the same enabled operations to each entry point for marked media.
+pub(in super::super) fn append_batch(
+    content: &gtk::Box,
+    window: &adw::ApplicationWindow,
+    menus: &Rc<Menus>,
+) -> bool {
+    let enabled = |name| {
+        window
+            .lookup_action(name)
+            .is_some_and(|action| action.is_enabled())
+    };
+    let can_batch = [
+        batch::ACTION,
+        batch::RESIZE,
+        batch::ROTATE,
+        batch::FLIP,
+        "batch-rename",
+        batch::SANITIZE,
+    ]
+    .into_iter()
+    .any(enabled);
+    if can_batch {
+        context_menu::append_scoped_cascade(content, menus, "Batch", "batch", |choices, scope| {
+            let row = |title, name| {
+                if enabled(name) {
+                    choices.append(&rows::action(window, scope, title, name, None, true));
+                }
+            };
+            row("Convert…", batch::ACTION);
+            row("Resize…", batch::RESIZE);
+            for (title, id, action, options) in [
+                ("Rotate", "batch-rotate", batch::ROTATE, batch::ROTATIONS),
+                ("Flip", "batch-flip", batch::FLIP, batch::FLIPS),
+            ] {
+                if enabled(action) {
+                    context_menu::add_submenu(
+                        choices,
+                        window,
+                        scope,
+                        title,
+                        id,
+                        action,
+                        options.iter().copied(),
+                    );
+                }
+            }
+            row("Rename…", "batch-rename");
+            row("Remove Metadata…", batch::SANITIZE);
+        });
+    }
+    can_batch
+}
+
+fn populate_single(
+    menu: &gtk::Popover,
+    window: &adw::ApplicationWindow,
+    menus: &Rc<Menus>,
+    path: &std::path::Path,
+) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let uri = gtk::gio::File::for_path(path).uri();
+    for (label, action) in [
+        ("Open", "select-thumbnail-media"),
+        ("Show in Files", "show-thumbnail-in-files"),
+        ("Copy File Path", "copy-thumbnail-path"),
+        ("Copy File", "copy-thumbnail-file"),
+        ("Move to Trash", "trash-thumbnail"),
+    ] {
+        let row = rows::action(window, menus, label, action, Some(&uri), true);
+        row.set_widget_name(&format!("context-action-{action}"));
+        if action == "trash-thumbnail" {
+            content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            row.add_css_class("destructive-action");
+        }
+        content.append(&row);
+    }
+    menu.set_child(Some(&content));
 }
 
 fn create_menu(window: &adw::ApplicationWindow, name: &str) -> (gtk::Popover, Rc<Menus>) {
@@ -176,19 +218,24 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
         let menu = menu.downgrade();
         let owner = window.downgrade();
         let state = Rc::downgrade(&state);
+        let view = view.clone();
         move |gesture: Option<&gtk::GestureClick>, x: f64, y: f64| {
             let (Some(menu), Some(window), Some(state)) =
                 (menu.upgrade(), owner.upgrade(), state.upgrade())
             else {
                 return false;
             };
-            if count(&window) < 2 {
-                return false;
-            }
             if menu.is_mapped() {
                 return true;
             }
-            populate(&menu, &window, &state);
+            let Some((path, marked)) = view.thumbnail_menu_target(x, y, gesture.is_none()) else {
+                return false;
+            };
+            if marked && count(&window) >= 2 {
+                populate(&menu, &window, &state);
+            } else {
+                populate_single(&menu, &window, &state, &path);
+            }
             menu.set_pointing_to(Some(&gdk::Rectangle::new(
                 x.round() as i32,
                 y.round() as i32,
@@ -219,12 +266,13 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
             && let Some(strip) = strip_ref.upgrade()
         {
             let center = strip
-                .focus_child()
+                .root()
+                .and_then(|root| root.focus())
                 .and_then(|child| child.compute_bounds(&strip))
                 .map_or((f64::from(strip.width()) / 2., 0.), |bounds| {
                     (
                         f64::from(bounds.x() + bounds.width() * 0.5),
-                        f64::from(bounds.y()),
+                        f64::from(bounds.y() + bounds.height() * 0.5),
                     )
                 });
             if handle(None, center.0, center.1) {

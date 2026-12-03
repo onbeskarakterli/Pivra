@@ -8,7 +8,7 @@ use pivra::image_edit::Operation;
 #[path = "image_edit/batch.rs"]
 mod batch;
 #[path = "image_edit/batch_menu.rs"]
-mod batch_menu;
+pub(super) mod batch_menu;
 #[path = "image_edit/crop.rs"]
 mod crop;
 
@@ -23,7 +23,6 @@ mod resize;
 mod save;
 #[path = "image_edit/session.rs"]
 pub(super) mod session;
-pub(super) const BATCH: &str = batch::ACTION;
 pub(super) const CROP: &str = crop::OPEN;
 pub(super) const RESIZE: &str = resize::ACTION;
 pub(super) const CONVERT: &str = save::CONVERT;

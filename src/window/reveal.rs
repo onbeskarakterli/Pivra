@@ -12,10 +12,12 @@ pub(super) fn install(
 ) {
     let pending = Rc::new(RefCell::new(None::<gio::Cancellable>));
     let action = gio::SimpleAction::new("show-in-files", None);
+    let thumbnail =
+        gio::SimpleAction::new("show-thumbnail-in-files", Some(glib::VariantTy::STRING));
     let weak = window.downgrade();
     let tokens = pending.clone();
     let toasts = toasts.downgrade();
-    action.connect_activate(move |action, _| {
+    let dispatch = move |action: &gio::SimpleAction, value: Option<&glib::Variant>| {
         let _dispatch = pivra::performance::Span::new("show_files_dispatch_ui");
         let Some(window) = weak.upgrade().filter(|w| w.is_visible()) else {
             return;
@@ -23,10 +25,19 @@ pub(super) fn install(
         if tokens.borrow().is_some() {
             return;
         }
-        let Some(uri) = context.borrow().collection.current()
-            .map(|item| gio::File::for_path(item.path()).uri().to_string()) else {
-            return;
+        let file = {
+            let context = context.borrow();
+            if value.is_some() {
+                context.thumbnail_path(value)
+            } else {
+                context
+                    .collection
+                    .current()
+                    .map(|item| item.path().to_owned())
+            }
         };
+        let Some(path) = file else { return };
+        let uri = gio::File::for_path(path).uri().to_string();
         super::context_menu::dismiss(&window);
         let cancel = gio::Cancellable::new();
         tokens.replace(Some(cancel.clone()));
@@ -57,28 +68,40 @@ pub(super) fn install(
                 eprintln!("Pivra: could not show selected file in Files: {error}");
                 if let Some(toasts) = toasts.upgrade() {
                     show_latest_toast(
-                        &toasts, &current,
-                        adw::Toast::new("Could not show the selected file in Files. The desktop file manager may be unavailable."),
+                        &toasts,
+                        &current,
+                        adw::Toast::new(
+                            "Could not show the selected file in Files. The desktop file manager may be unavailable.",
+                        ),
                     );
                 }
             }
         };
         let work_cancel = cancel.clone();
-        gio::bus_get(gio::BusType::Session, Some(&cancel), move |result| {
-            match result {
+        gio::bus_get(
+            gio::BusType::Session,
+            Some(&cancel),
+            move |result| match result {
                 Err(error) => done(Err(error)),
                 Ok(bus) => bus.call(
                     Some("org.freedesktop.FileManager1"),
                     "/org/freedesktop/FileManager1",
-                    "org.freedesktop.FileManager1", "ShowItems",
+                    "org.freedesktop.FileManager1",
+                    "ShowItems",
                     Some(&(vec![uri], "").to_variant()),
-                    Some(glib::VariantTy::UNIT), gio::DBusCallFlags::NONE,
-                    25_000, Some(&work_cancel), move |r| done(r.map(|_| ())),
+                    Some(glib::VariantTy::UNIT),
+                    gio::DBusCallFlags::NONE,
+                    25_000,
+                    Some(&work_cancel),
+                    move |r| done(r.map(|_| ())),
                 ),
-            }
-        });
-    });
+            },
+        );
+    };
+    action.connect_activate(dispatch.clone());
+    thumbnail.connect_activate(dispatch);
     window.add_action(&action);
+    window.add_action(&thumbnail);
     let closing = pending.clone();
     window.connect_close_request(move |_| {
         if let Some(cancel) = closing.borrow_mut().take() {

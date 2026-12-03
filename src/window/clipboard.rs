@@ -95,33 +95,47 @@ pub(super) fn install(
     notifications: &Rc<Undo>,
 ) {
     install_paths(window, view, notifications);
-    for name in [PATH, FILES, IMAGE] {
-        let action = gio::SimpleAction::new(name, None);
+    for (name, kind, targeted) in [
+        (PATH, PATH, false),
+        (FILES, FILES, false),
+        (IMAGE, IMAGE, false),
+        ("copy-thumbnail-path", PATH, true),
+        ("copy-thumbnail-file", FILES, true),
+    ] {
+        let action = gio::SimpleAction::new(name, targeted.then_some(glib::VariantTy::STRING));
         action.set_enabled(name != IMAGE);
         let window_weak = window.downgrade();
         let context = context.clone();
         let notifications = notifications.clone();
         let view = view.clone();
-        action.connect_activate(move |_, _| {
+        action.connect_activate(move |_, value| {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
-            let Some(path) = context
-                .borrow()
-                .collection
-                .current()
-                .map(|item| item.path().to_owned())
-            else {
-                return;
+            let path = {
+                let context = context.borrow();
+                if targeted {
+                    context.thumbnail_path(value)
+                } else {
+                    context
+                        .collection
+                        .current()
+                        .map(|item| item.path().to_owned())
+                }
             };
+            let Some(path) = path else { return };
             let clipboard = window.clipboard();
-            let (result, message) = match name {
+            let (result, message) = match kind {
                 PATH => {
                     clipboard.set_text(&path.to_string_lossy());
                     (Ok(()), "File path copied".into())
                 }
                 FILES => {
-                    let mut paths = view.marked_thumbnails();
+                    let mut paths = if targeted {
+                        Vec::new()
+                    } else {
+                        view.marked_thumbnails()
+                    };
                     if paths.is_empty() {
                         paths.push(path);
                     }

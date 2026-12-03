@@ -981,7 +981,17 @@ pub(super) fn zoom_state(app: &adw::Application) {
 pub(super) fn context_menu(app: &adw::Application) {
     fn rows(menu: &gtk::Popover) -> Vec<gtk::Button> {
         let mut result = Vec::new();
-        let mut child = menu.child().unwrap().first_child();
+        let content = menu
+            .child()
+            .unwrap()
+            .downcast::<gtk::ScrolledWindow>()
+            .unwrap()
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .unwrap()
+            .child()
+            .unwrap();
+        let mut child = content.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
             if let Ok(button) = widget.downcast::<gtk::Button>() {
@@ -2002,6 +2012,19 @@ pub(super) fn multi_selection(app: &adw::Application) {
     wait("the four thumbnail cells are mapped", || {
         cell(0).is_some() && cell(3).is_some() && window.is_active()
     });
+    let pointer_target = |index| {
+        let selected = cell(index).unwrap();
+        wait("thumbnail pointer target allocated", || {
+            selected.compute_bounds(&window).is_some_and(|bounds| {
+                let x = (bounds.x() + bounds.width() / 2.).round().into();
+                let y = (bounds.y() + bounds.height() / 2.).round().into();
+                window
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|w| w == selected || w.is_ancestor(&selected))
+            })
+        });
+        selected
+    };
     let count = widget(&window, "thumbnail-selection-count")
         .downcast::<gtk::Label>()
         .unwrap();
@@ -2019,21 +2042,61 @@ pub(super) fn multi_selection(app: &adw::Application) {
         if !keys.is_empty() {
             modifiers("keydown", keys);
         }
-        let selected = cell(index).unwrap();
-        wait("thumbnail pointer target allocated", || {
-            selected.compute_bounds(&window).is_some_and(|bounds| {
-                let x = (bounds.x() + bounds.width() / 2.).round().into();
-                let y = (bounds.y() + bounds.height() / 2.).round().into();
-                window
-                    .pick(x, y, gtk::PickFlags::DEFAULT)
-                    .is_some_and(|w| w == selected || w.is_ancestor(&selected))
-            })
-        });
+        let selected = pointer_target(index);
         super::video_mouse::click(&window, &selected, "1", "1");
         if !keys.is_empty() {
             modifiers("keyup", keys);
         }
     };
+    let main_menu = || {
+        widgets(window.upcast_ref())
+            .into_iter()
+            .find(|widget| {
+                widget.widget_name() == "media-context-menu"
+                    && widget.parent().is_some_and(|parent| parent.is_mapped())
+            })
+            .and_downcast::<gtk::Popover>()
+            .unwrap()
+    };
+    let menu_row = |menu: &gtk::Popover, name: &str| {
+        widgets(menu.upcast_ref())
+            .into_iter()
+            .find(|widget| widget.widget_name() == name)
+    };
+    if std::env::args().any(|arg| arg == "--check-context-targets") {
+        let popup = widget(&window, "thumbnail-selection-menu")
+            .downcast::<gtk::Popover>()
+            .unwrap();
+        super::video_mouse::click(&window, &pointer_target(2), "3", "1");
+        wait("unmarked thumbnail opens its context menu", || {
+            popup.is_mapped()
+        });
+        let row = menu_row(&popup, "context-action-copy-thumbnail-path")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert_eq!(
+            row.action_target_value().unwrap().str(),
+            Some(
+                gio::File::for_path(folder.path().join("3-photo.png"))
+                    .uri()
+                    .as_str()
+            )
+        );
+        row.emit_clicked();
+        wait("single-thumbnail command dismisses the menu", || {
+            !popup.is_mapped()
+        });
+        assert!(selected(&window, "1.png"));
+        super::video_mouse::click(&window, &main_menu().parent().unwrap(), "3", "1");
+        let popup = main_menu();
+        wait("main-photo context menu is mapped without marks", || {
+            popup.is_mapped()
+        });
+        assert!(menu_row(&popup, "batch-submenu-button").is_none());
+        native_key("Escape");
+        wait("main-photo context menu dismissed", || !popup.is_mapped());
+    }
     let select_control = widget(&window, "thumbnail-select-mode")
         .downcast::<gtk::ToggleButton>()
         .unwrap();
@@ -2150,6 +2213,48 @@ pub(super) fn multi_selection(app: &adw::Application) {
         window.close();
         eprintln!(
             "PASS timeout popup, limits 1–60, 2 second auto-hide, popup suspend, Always and custom timeout retention"
+        );
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--check-context-targets") {
+        let context_menu = widget(&window, "thumbnail-selection-menu")
+            .downcast::<gtk::Popover>()
+            .unwrap();
+        super::video_mouse::click(&window, &pointer_target(1), "3", "1");
+        wait(
+            "unmarked video opens its own menu while marks exist",
+            || context_menu.is_mapped(),
+        );
+        let row = menu_row(&context_menu, "context-action-copy-thumbnail-path")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert_eq!(
+            row.action_target_value().unwrap().str(),
+            Some(
+                gio::File::for_path(folder.path().join("2.mp4"))
+                    .uri()
+                    .as_str()
+            )
+        );
+        native_key("Escape");
+        wait("unmarked thumbnail menu dismissed", || {
+            !context_menu.is_mapped()
+        });
+        super::video_mouse::click(&window, &main_menu().parent().unwrap(), "3", "1");
+        let main = main_menu();
+        wait("main-photo context shows shared Batch menu", || {
+            main.is_mapped()
+        });
+        let batch = batch_submenu(&main);
+        assert!(menu_row(&batch, "batch-rotate-submenu-button").is_some());
+        assert!(menu_row(&batch, "batch-flip-submenu-button").is_some());
+        native_key("Escape");
+        native_key("Escape");
+        wait("main-photo Batch and root dismissed", || !main.is_mapped());
+        window.close();
+        eprintln!(
+            "PASS real single and marked thumbnail targeting, unchanged active media and shared main-photo Batch cascade"
         );
         return;
     }

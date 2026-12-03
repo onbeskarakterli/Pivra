@@ -478,6 +478,26 @@ impl ThumbnailStrip {
             .collect()
     }
 
+    #[allow(dead_code, reason = "Standalone probes omit thumbnail context menus")]
+    pub(crate) fn menu_target(&self, x: f64, y: f64, keyboard: bool) -> Option<(PathBuf, bool)> {
+        let strip = &self.0.scroller;
+        let picked = if keyboard {
+            strip.root()?.focus()
+        } else {
+            strip.pick(x, y, gtk::PickFlags::DEFAULT)
+        }?;
+        let entries = self.0.entries.borrow();
+        entries.iter().find_map(|entry| {
+            let button = &entry.widgets.as_ref()?.button;
+            (button.is_mapped() && (picked == *button || picked.is_ancestor(button))).then(|| {
+                (
+                    entry.path.clone(),
+                    self.0.marks.borrow().contains(&entry.path),
+                )
+            })
+        })
+    }
+
     pub(crate) fn refresh_hidden(&self) {
         if self.0.initialized.get() && !self.0.scroller.is_mapped() {
             self.0.warm_hidden();

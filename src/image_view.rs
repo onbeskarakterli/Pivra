@@ -604,6 +604,16 @@ impl ImageView {
         self.thumbnail_strip.marked_paths()
     }
 
+    #[allow(dead_code, reason = "Standalone probes omit thumbnail context menus")]
+    pub(super) fn thumbnail_menu_target(
+        &self,
+        x: f64,
+        y: f64,
+        keyboard: bool,
+    ) -> Option<(PathBuf, bool)> {
+        self.thumbnail_strip.menu_target(x, y, keyboard)
+    }
+
     #[allow(dead_code)]
     pub(super) fn clear_thumbnail_select(&self) {
         self.thumbnail_strip.clear_on_select();

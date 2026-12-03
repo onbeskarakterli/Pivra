@@ -106,6 +106,18 @@ struct FileContext {
     warning: bool,
     revision: u64,
 }
+
+impl FileContext {
+    fn thumbnail_path(&self, value: Option<&glib::Variant>) -> Option<PathBuf> {
+        let path = gio::File::for_uri(value?.str()?).path()?;
+        self.collection
+            .items()
+            .iter()
+            .any(|item| item.path() == path)
+            .then_some(path)
+    }
+}
+
 fn editing(window: &adw::ApplicationWindow) -> bool {
     let mut focus = gtk::prelude::GtkWindowExt::focus(window);
     while let Some(widget) = focus {
@@ -1006,6 +1018,32 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             window.add_action(&action);
         }
         update_navigation_actions(&window, &context.borrow());
+
+        let trash_thumbnail =
+            gio::SimpleAction::new("trash-thumbnail", Some(glib::VariantTy::STRING));
+        let owner = window.downgrade();
+        let thumbnails = context.clone();
+        let history = undo.clone();
+        trash_thumbnail.connect_activate(move |_, value| {
+            let Some(window) = owner.upgrade() else {
+                return;
+            };
+            let (path, active) = {
+                let context = thumbnails.borrow();
+                let Some(path) = context.thumbnail_path(value) else {
+                    return;
+                };
+                let active = context
+                    .collection
+                    .current()
+                    .is_some_and(|item| item.path() == path);
+                (path, active)
+            };
+            if !active || !image_edit::session::guard(&window, "trash-thumbnail", value) {
+                batch_operations::trash(&window, vec![path], &history);
+            }
+        });
+        window.add_action(&trash_thumbnail);
 
         // Delete moves the selected photo or video to the system Trash.
         let delete = gio::SimpleAction::new("trash-selected", None);

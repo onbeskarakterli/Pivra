@@ -165,8 +165,8 @@ fn populate(
             }
         });
     }
-    if marked > 0 && !slideshow::active(window) {
-        add("Batch Convert…", image_edit::BATCH);
+    if !video && marked > 1 && !slideshow::active(window) {
+        image_edit::batch_menu::append_batch(&content, window, menus);
     }
     add("Zoom", "context-zoom");
     add_submenu(
@@ -222,7 +222,13 @@ fn populate(
         "Move to Trash".into()
     };
     add(&trash, "trash-selected");
-    root.set_child(Some(&content));
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .child(&content)
+        .build();
+    root.set_child(Some(&scroll));
 }
 
 pub(super) fn add_submenu<'a>(
@@ -458,7 +464,13 @@ pub(super) fn install(
             let weak = window.downgrade();
             action.connect_notify_local(Some("state"), move |_, _| {
                 if let (Some(menu), Some(window)) = (menu.upgrade(), weak.upgrade()) {
-                    if let Some(content) = menu.child() {
+                    if let Some(content) = menu
+                        .child()
+                        .and_downcast::<gtk::ScrolledWindow>()
+                        .and_then(|scroll| scroll.child())
+                        .and_downcast::<gtk::Viewport>()
+                        .and_then(|viewport| viewport.child())
+                    {
                         let mut row = content.first_child();
                         while let Some(widget) = row {
                             if widget.widget_name() == "context-slideshow-row" {

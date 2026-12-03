@@ -99,14 +99,12 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
             let (Some(group), Some(window)) = (group.upgrade(), window.upgrade()) else {
                 return;
             };
-            let ready = window
-                .lookup_action("image-edit-ready")
-                .and_then(|action| action.state())
-                .and_then(|state| state.get::<bool>())
-                .unwrap_or(false);
-            group.set_visible(ready && !super::super::slideshow::active(&window));
+            let ready = super::session::state(&window, "image-edit-ready");
+            let supported = super::session::state(&window, "image-edit-supported");
+            group.set_visible(supported && !super::super::slideshow::active(&window));
             group.set_sensitive(
-                !super::session::state(&window, "file-operation-busy")
+                ready
+                    && !super::session::state(&window, "file-operation-busy")
                     && !super::session::state(&window, super::session::BUSY)
                     && !super::crop::active(&window)
                     && !window
@@ -117,6 +115,7 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
     };
     for (name, property) in [
         ("image-edit-ready", "state"),
+        ("image-edit-supported", "state"),
         (super::session::BUSY, "state"),
         ("file-operation-busy", "state"),
         ("slideshow", "state"),
@@ -133,7 +132,9 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
 }
 
 pub(super) fn install_state(window: &adw::ApplicationWindow) {
-    let action = gio::SimpleAction::new_stateful("image-edit-ready", None, &false.to_variant());
-    action.set_enabled(false);
-    window.add_action(&action);
+    for name in ["image-edit-ready", "image-edit-supported"] {
+        let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
+        action.set_enabled(false);
+        window.add_action(&action);
+    }
 }

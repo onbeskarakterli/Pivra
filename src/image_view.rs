@@ -1047,12 +1047,19 @@ impl ImageView {
         }
         gpu_video::trace_binding(c"video-retire-end");
     }
-    fn set_edit_ready(window: &adw::ApplicationWindow, ready: bool) {
-        if let Some(action) = window
-            .lookup_action("image-edit-ready")
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_state(&ready.to_variant());
+    fn set_editor_context(window: &adw::ApplicationWindow, available: bool, ready: bool) {
+        for (name, value) in [
+            ("image-edit-ready", ready),
+            ("image-edit-supported", available),
+        ] {
+            if let Some(action) = window
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                if action.state().and_then(|state| state.get::<bool>()) != Some(value) {
+                    action.set_state(&value.to_variant());
+                }
+            }
         }
     }
 
@@ -1078,7 +1085,7 @@ impl ImageView {
         self.decoded_key.borrow_mut().take();
         self.reset_edit_tracking();
         if let Some(window) = self.window.upgrade() {
-            Self::set_edit_ready(&window, false);
+            Self::set_editor_context(&window, false, false);
         }
         self.transform.borrow_mut().reset();
         self.mode_action.set_enabled(false);
@@ -1334,7 +1341,12 @@ impl ImageView {
             .set_visible(self.texture.borrow().is_some());
         self.phase.set(Phase::FullLoading);
         if let Some(window) = self.window.upgrade() {
-            Self::set_edit_ready(&window, false);
+            let still_candidate = path.extension().is_some_and(|ext| {
+                !["gif", "apng", "dng"]
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            });
+            Self::set_editor_context(&window, still_candidate, false);
         }
         {
             let mut state = self.prefetch.borrow_mut();
@@ -1456,13 +1468,11 @@ impl ImageView {
                             trace.ready(&ready_path);
                         }
                         status.set_visible(false);
-                        Self::set_edit_ready(
-                            &window,
-                            !animated_source(&ready_path)
-                                && ready_path
-                                    .extension()
-                                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("dng")),
-                        );
+                        let still = !animated_source(&ready_path)
+                            && ready_path
+                                .extension()
+                                .is_none_or(|ext| !ext.eq_ignore_ascii_case("dng"));
+                        Self::set_editor_context(&window, still, still);
                         presentation::remember(&window, &ready_path);
                         animation::start(
                             animation_path,

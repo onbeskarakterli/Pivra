@@ -56,6 +56,26 @@ pub(super) fn run(app: &adw::Application) {
                 && button.action_name().as_deref() == Some("win.transform-image")
         })
     }));
+    let visibility_changes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = visibility_changes.clone();
+    header.connect_visible_notify(move |_| observed.set(observed.get() + 1));
+    for (path, title) in [
+        (&other, "other.png"),
+        (&source, "photo.png"),
+        (&other, "other.png"),
+        (&source, "photo.png"),
+    ] {
+        development_features::open_uri(&owner, path);
+        assert!(header.is_visible());
+        wait("still navigation keeps the same header group", || {
+            selected(&owner, title) && header.is_sensitive() && action("save-image-as").is_enabled()
+        });
+    }
+    assert_eq!(
+        visibility_changes.get(),
+        0,
+        "still navigation must have no hide/show cycle"
+    );
     development_features::native_key("r");
     wait("R rotates image", || size() == Some((32, 64)));
     development_features::native_key("shift+r");
@@ -274,6 +294,11 @@ pub(super) fn run(app: &adw::Application) {
         },
     );
     assert_eq!(std::fs::read(&source).unwrap(), original);
+    let video = std::env::args().find(|arg| arg.ends_with(".mp4")).unwrap();
+    development_features::open_uri(&owner, std::path::Path::new(&video));
+    wait("video retires the editing header", || {
+        !header.is_visible() && !action("convert-image").is_enabled()
+    });
     owner.close();
     eprintln!(
         "PASS image orientation actions, crop ratio, Escape, Apply, unchanged source, resize controls/cancel and navigation reset"

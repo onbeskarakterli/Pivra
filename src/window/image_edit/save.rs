@@ -86,12 +86,12 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
     let update = move || {
         use super::session::{BUSY, DIRTY, state};
         let Some(window) = weak.upgrade() else { return };
-        let available = state(&window, "image-edit-ready")
+        let available = state(&window, "image-edit-supported")
             && !state(&window, BUSY)
             && !state(&window, "file-operation-busy")
             && !super::crop::active(&window)
             && !super::super::slideshow::active(&window);
-        let dirty = state(&window, DIRTY);
+        let dirty = state(&window, DIRTY) && state(&window, "image-edit-ready");
         for (name, enabled) in [
             (CONVERT, available),
             (SAVE, available && dirty),
@@ -107,6 +107,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         }
     };
     for (name, property) in [
+        ("image-edit-supported", "state"),
         ("image-edit-ready", "state"),
         (super::session::BUSY, "state"),
         ("file-operation-busy", "state"),
@@ -130,7 +131,11 @@ pub(super) fn request(
     finished: Finished,
 ) {
     use super::session::{BUSY, DIRTY, set, state};
-    if state(window, BUSY) || super::crop::active(window) || super::super::slideshow::active(window)
+    if !state(window, "image-edit-ready")
+        || state(window, BUSY)
+        || state(window, "file-operation-busy")
+        || super::crop::active(window)
+        || super::super::slideshow::active(window)
     {
         finished(false);
         return;

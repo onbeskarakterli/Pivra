@@ -90,9 +90,39 @@ pub(super) fn run(app: &adw::Application) {
         );
     }
     owner.set_default_size(1100, 720);
-    let visibility_changes = std::rc::Rc::new(std::cell::Cell::new(0));
-    let observed = visibility_changes.clone();
-    header.connect_visible_notify(move |_| observed.set(observed.get() + 1));
+    wait("wide controls settle before measuring", || {
+        buttons.is_mapped() && owner.width() >= 1050
+    });
+    let initial = header.width();
+    let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+    for widget in [&header, &buttons, file_menu.upcast_ref()] {
+        for property in ["visible", "sensitive", "opacity"] {
+            let changes = changes.clone();
+            widget.connect_notify_local(Some(property), move |_, _| changes.set(changes.get() + 1));
+        }
+    }
+    let readiness = action("image-edit-ready");
+    let ready = || readiness.state().and_then(|state| state.get::<bool>()) == Some(true);
+    let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = requests.clone();
+    let owner_weak = owner.downgrade();
+    let probe = readiness.connect_notify_local(Some("state"), move |a, _| {
+        if a.state().and_then(|state| state.get::<bool>()) == Some(false)
+            && let Some(owner) = owner_weak.upgrade()
+        {
+            observed.set(observed.get() + 1);
+            for name in [
+                "transform-image",
+                "crop-image",
+                "resize-image",
+                "save-image-as",
+                "convert-image",
+            ] {
+                let target = (name == "transform-image").then(|| "clockwise".to_variant());
+                owner.lookup_action(name).unwrap().activate(target.as_ref());
+            }
+        }
+    });
     for (path, title) in [
         (&other, "other.png"),
         (&source, "photo.png"),
@@ -100,15 +130,26 @@ pub(super) fn run(app: &adw::Application) {
         (&source, "photo.png"),
     ] {
         development_features::open_uri(&owner, path);
-        assert!(header.is_visible());
-        wait("still navigation keeps the same header group", || {
-            selected(&owner, title) && header.is_sensitive() && action("save-image-as").is_enabled()
+        assert!(header.is_visible() && header.is_sensitive());
+        wait("still navigation keeps the same ready header group", || {
+            selected(&owner, title) && ready()
         });
+        assert_eq!(header, named("image-edit-header"));
+        assert_eq!(header.width(), initial);
+        assert_eq!(size(), Some((64, 32)));
+        assert!(!layer.is_visible());
+        assert!(development_features::chooser(&owner).is_none());
     }
+    readiness.disconnect(probe);
     assert_eq!(
-        visibility_changes.get(),
+        requests.get(),
+        4,
+        "exercise edit actions during actual loading phases"
+    );
+    assert_eq!(
+        changes.get(),
         0,
-        "still navigation must have no hide/show cycle"
+        "still navigation must preserve header appearance"
     );
     development_features::native_key("r");
     wait("R rotates image", || size() == Some((32, 64)));
@@ -220,7 +261,7 @@ pub(super) fn run(app: &adw::Application) {
     );
     wait(
         "successful original save resumes the requested navigation",
-        || selected(&owner, "photo.png") && action("save-image-as").is_enabled(),
+        || selected(&owner, "photo.png") && ready() && action("save-image-as").is_enabled(),
     );
     owner.present();
     wait(

@@ -739,7 +739,7 @@ pub(super) fn native_key(keys: &str) {
             .success()
     );
 }
-fn chooser(window: &adw::ApplicationWindow) -> Option<gtk::Window> {
+pub(super) fn chooser(window: &adw::ApplicationWindow) -> Option<gtk::Window> {
     gtk::Window::list_toplevels()
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Window>().ok())

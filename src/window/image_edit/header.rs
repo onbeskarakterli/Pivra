@@ -98,12 +98,10 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
             let (Some(group), Some(window)) = (group.upgrade(), window.upgrade()) else {
                 return;
             };
-            let ready = super::session::state(&window, "image-edit-ready");
             let supported = super::session::state(&window, "image-edit-supported");
             group.set_visible(supported && !super::super::slideshow::active(&window));
             group.set_sensitive(
-                ready
-                    && !super::session::state(&window, "file-operation-busy")
+                !super::session::state(&window, "file-operation-busy")
                     && !super::session::state(&window, super::session::BUSY)
                     && !super::crop::active(&window)
                     && !window
@@ -113,7 +111,6 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
         }
     };
     for (name, property) in [
-        ("image-edit-ready", "state"),
         ("image-edit-supported", "state"),
         (super::session::BUSY, "state"),
         ("file-operation-busy", "state"),

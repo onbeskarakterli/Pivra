@@ -75,8 +75,7 @@ pub(super) fn install_video_interaction(
             if let Some(paintable) = video.paintable() {
                 paintable.invalidate_contents();
             }
-            action.set_state(&"manual".to_variant());
-            zoom_feedback::changed(&video, &state.borrow());
+            zoom_feedback::changed(&video, &state.borrow(), &action);
         }
         glib::Propagation::Stop
     });
@@ -139,8 +138,7 @@ pub(super) fn install_video_interaction(
             if let Some(paintable) = video.paintable() {
                 paintable.invalidate_contents();
             }
-            action.set_state(&"manual".to_variant());
-            zoom_feedback::changed(&video, &transform.borrow());
+            zoom_feedback::changed(&video, &transform.borrow(), &action);
         }
     });
     let end = last.clone();

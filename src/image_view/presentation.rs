@@ -31,8 +31,7 @@ pub(super) fn manual(
             filter,
         )));
     }
-    action.set_state(&"manual".to_variant());
-    super::zoom_feedback::changed(picture, &transform.borrow());
+    super::zoom_feedback::changed(picture, &transform.borrow(), action);
 }
 
 /// Keep a single transformed paintable for all frames of one animation.
@@ -72,6 +71,7 @@ pub(in super::super) fn present_filtered(
     let edit = texture.map(|texture| actual_paintable::displayed_edit(picture, texture));
     if edit.unwrap_or_default() == Default::default()
         && id != "manual"
+        && transform.borrow().manual_baseline().is_none()
         && filter.get() == Resampling::Smooth
         && mode != ViewMode::Actual
     {

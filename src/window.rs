@@ -762,6 +762,8 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         let input_handler = Rc::new(std::cell::OnceCell::<glib::SignalHandlerId>::new());
         let sync_zoom = {
             let button = zoom_toggle.downgrade();
+            let scaling = mode_button.downgrade();
+            let mode = action.downgrade();
             let zoom = effective_zoom.downgrade();
             let wheel = wheel_zoom.clone();
             let handler = input_handler.clone();
@@ -784,6 +786,17 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                     button.add_css_class("suggested-action");
                 } else {
                     button.remove_css_class("suggested-action");
+                }
+                if let Some(scaling) = scaling.upgrade() {
+                    let preset = mode
+                        .upgrade()
+                        .and_then(|action| action.state())
+                        .and_then(|state| state.str().and_then(pivra::viewing::ViewMode::from_id));
+                    if zoomed {
+                        scaling.set_label(pivra::viewing::ViewMode::MANUAL_LABEL);
+                    } else if let Some(preset) = preset {
+                        scaling.set_label(preset.label());
+                    }
                 }
                 button.set_tooltip_text(Some(if wheel.get() {
                     "Wheel zoom enabled"
@@ -828,21 +841,9 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             glib::Propagation::Stop
         });
         window.add_controller(zoom_key);
-        let weak_button = mode_button.downgrade();
+        let sync_mode = sync_zoom.clone();
         effective_zoom.connect_notify_local(Some("state"), move |_, _| sync_zoom());
-        action.connect_notify_local(Some("state"), move |action, _| {
-            if let Some(button) = weak_button.upgrade() {
-                let state = action.state();
-                let id = state.as_ref().and_then(|v| v.str()).unwrap_or("fit");
-                button.set_label(if id == "manual" {
-                    pivra::viewing::ViewMode::MANUAL_LABEL
-                } else {
-                    pivra::viewing::ViewMode::from_id(id)
-                        .unwrap_or_default()
-                        .label()
-                });
-            }
-        });
+        action.connect_notify_local(Some("state"), move |_, _| sync_mode());
         // Thumbnail clicks select the same catalog indices used by keyboard navigation.
         let select_context = context.clone();
         let select_view = view.clone();

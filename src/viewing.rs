@@ -277,6 +277,10 @@ impl Transform {
         self.manual = Some(g);
         Some(g)
     }
+    pub fn manual_baseline(&self) -> Option<ViewMode> {
+        self.manual.map(|_| self.manual_base)
+    }
+
     pub fn is_zoomed(&self, image: (f64, f64), viewport: (f64, f64)) -> bool {
         let Some(current) = self.manual else {
             return false;

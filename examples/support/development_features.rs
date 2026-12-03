@@ -846,6 +846,7 @@ pub(super) fn shortcuts(app: &adw::Application) {
 }
 
 pub(super) fn zoom_state(app: &adw::Application) {
+    use pivra::viewing::ViewMode;
     let dir = tempfile::tempdir().unwrap();
     for name in ["1.png", "2.png", "portrait.png"] {
         std::fs::copy("tests/fixtures/images/wide.png", dir.path().join(name)).unwrap();
@@ -866,6 +867,22 @@ pub(super) fn zoom_state(app: &adw::Application) {
         .downcast::<gtk::ToggleButton>()
         .unwrap();
     let mode = window.lookup_action("image-mode").unwrap();
+    let scaling = widget(&window, "display-mode-selector")
+        .downcast::<gtk::MenuButton>()
+        .unwrap();
+    let effective = window.lookup_action("image-zoomed").unwrap();
+    let feedback = |preset: pivra::viewing::ViewMode, zoomed: bool| {
+        let expected = if zoomed { "manual" } else { preset.id() };
+        let label = if zoomed {
+            pivra::viewing::ViewMode::MANUAL_LABEL
+        } else {
+            preset.label()
+        };
+        mode.state().unwrap().str() == Some(expected)
+            && scaling.label().as_deref() == Some(label)
+            && effective.state().and_then(|state| state.get::<bool>()) == Some(zoomed)
+            && button.has_css_class("suggested-action") == zoomed
+    };
     let picture = widgets(window.upcast_ref())
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Overlay>().ok())
@@ -875,10 +892,11 @@ pub(super) fn zoom_state(app: &adw::Application) {
     let preset = |id: &str| {
         mode.activate(Some(&id.to_variant()));
         photo_presented(&window);
-        assert!(
-            !button.is_active() && !button.has_css_class("suggested-action"),
-            "preset {id} is not manual zoom"
-        );
+        assert!(!button.is_active());
+        assert!(feedback(
+            pivra::viewing::ViewMode::from_id(id).unwrap(),
+            false
+        ));
     };
     preset("fit");
     let wheel = |held: Option<&str>, number: &str| {
@@ -943,7 +961,7 @@ pub(super) fn zoom_state(app: &adw::Application) {
     };
     wheel(Some("Control_L"), "4");
     wait("Ctrl wheel synchronizes blue toggle", || {
-        button.is_active() && button.has_css_class("suggested-action")
+        button.is_active() && feedback(ViewMode::Fit, true)
     });
     assert_eq!(mode.state().unwrap().str(), Some("manual"));
     assert!(
@@ -952,21 +970,18 @@ pub(super) fn zoom_state(app: &adw::Application) {
     );
     wait("zoomed photo minimap", || map.is_mapped());
     wheel(Some("Control_L"), "5");
-    wait("Ctrl wheel-out returns to the Fit baseline", || {
-        !button.has_css_class("suggested-action")
-    });
-    assert_eq!(
-        mode.state().unwrap().str(),
-        Some("manual"),
-        "manual label is independent of scale"
+    wait(
+        "Ctrl wheel-out restores Fit in both header controls",
+        || feedback(ViewMode::Fit, false),
     );
+    assert_eq!(pivra::settings::load_view_mode(), ViewMode::Fit);
     wheel(Some("primary-down"), "4");
-    wait("primary-button wheel zoom shows its accent", || {
-        button.has_css_class("suggested-action")
+    wait("primary-button wheel zoom shows Zoom", || {
+        feedback(ViewMode::Fit, true)
     });
     wheel(Some("primary-up"), "5");
-    wait("primary-button wheel-out restores the baseline", || {
-        !button.has_css_class("suggested-action")
+    wait("primary-button wheel-out restores Fit", || {
+        feedback(ViewMode::Fit, false)
     });
     wheel(Some("primary"), "4");
     wait("primary-button release retains real zoom feedback", || {
@@ -981,23 +996,30 @@ pub(super) fn zoom_state(app: &adw::Application) {
     });
     photo_presented(&window);
     assert!(!button.is_active());
-    preset("fill");
-    wheel(Some("Control_L"), "4");
-    wait("Fit and Fill use different baselines", || {
-        button.has_css_class("suggested-action")
-    });
-    wheel(Some("Control_L"), "5");
-    wait("Fill wheel-out reaches the preset baseline", || {
-        !button.has_css_class("suggested-action")
-    });
-    preset("actual");
+    for preset_mode in [ViewMode::Fill, ViewMode::Actual] {
+        preset(preset_mode.id());
+        let viewport = (picture.width(), picture.height());
+        for _ in 0..2 {
+            wheel(Some("Control_L"), "4");
+            wait("both controls indicate temporary zoom", || {
+                feedback(preset_mode, true)
+            });
+            wheel(Some("Control_L"), "5");
+            wait("both controls restore the selected scaling", || {
+                feedback(preset_mode, false)
+            });
+            assert_eq!(pivra::settings::load_view_mode(), preset_mode);
+            assert_eq!((picture.width(), picture.height()), viewport);
+        }
+    }
     wheel(Some("Control_L"), "4");
     wait("manual zoom from 100 percent is active", || {
-        button.is_active()
+        feedback(ViewMode::Actual, true)
     });
     key(&window, gtk::gdk::Key::Left);
     photo_presented(&window);
-    assert!(selected(&window, "1.png") && !button.is_active());
+    assert!(selected(&window, "1.png") && !button.is_active() && feedback(ViewMode::Fit, false));
+    assert_eq!(pivra::settings::load_view_mode(), ViewMode::Actual);
     assert!(!pivra::settings::load_wheel_zoom());
     // The explicit wheel-mode preference remains separate and still persists.
     preset("fit");
@@ -1025,8 +1047,8 @@ pub(super) fn zoom_state(app: &adw::Application) {
         button.has_css_class("suggested-action")
     });
     wheel(Some("Control_L"), "5");
-    wait("resized portrait reaches its own baseline", || {
-        !button.has_css_class("suggested-action")
+    wait("resized portrait reaches its own Fit baseline", || {
+        feedback(ViewMode::Fit, false)
     });
     preset("fit");
     wheel(Some("Control_L"), "4");
@@ -1037,7 +1059,7 @@ pub(super) fn zoom_state(app: &adw::Application) {
     assert!(!pivra::settings::load_wheel_zoom());
     window.close();
     eprintln!(
-        "PASS real Ctrl+wheel zoom state: blue immediately, no preference leak, ordinary wheel navigation, photo/video/preset resets, explicit button/Z choice retained, minimap unchanged"
+        "PASS X11 Ctrl and primary-wheel zoom, matching Scaling and accent, Fit/Fill/100% restoration, persistent preference, resize, reset, photo/video navigation and minimap"
     );
 }
 

@@ -28,21 +28,20 @@ pub(super) fn install(
     let photos = (photo.0.downgrade(), photo.1.clone());
     let videos = (video.0.downgrade(), video.1.clone());
     let weak = state.downgrade();
+    let mode = mode.downgrade();
     let refresh = move || {
-        let Some(action) = weak.upgrade() else { return };
-        let zoomed = videos
-            .0
-            .upgrade()
-            .filter(|picture| picture.is_mapped())
-            .map_or_else(
-                || {
-                    photos
-                        .0
-                        .upgrade()
-                        .is_some_and(|picture| effective(&picture, &photos.1.borrow()))
-                },
-                |picture| effective(&picture, &videos.1.borrow()),
-            );
+        let (Some(action), Some(mode)) = (weak.upgrade(), mode.upgrade()) else {
+            return;
+        };
+        let zoomed = if let Some(picture) = videos.0.upgrade().filter(|picture| picture.is_mapped())
+        {
+            update_mode(&picture, &videos.1.borrow(), &mode)
+        } else {
+            photos
+                .0
+                .upgrade()
+                .is_some_and(|picture| update_mode(&picture, &photos.1.borrow(), &mode))
+        };
         set(&action, zoomed);
     };
     let handler = Rc::new(RefCell::new(
@@ -79,13 +78,28 @@ fn effective(picture: &gtk::Picture, transform: &Transform) -> bool {
     })
 }
 
-pub(super) fn changed(picture: &gtk::Picture, transform: &Transform) {
+fn update_mode(picture: &gtk::Picture, transform: &Transform, mode: &gio::SimpleAction) -> bool {
+    let Some(baseline) = transform.manual_baseline() else {
+        return false;
+    };
+    let zoomed = effective(picture, transform);
+    let id = if zoomed { "manual" } else { baseline.id() };
+    if mode.state().as_ref().and_then(|state| state.str()) != Some(id) {
+        // Report the preset again without activating it. The current geometry
+        // can still be panned at this scale and must remain in place.
+        mode.set_state(&id.to_variant());
+    }
+    zoomed
+}
+
+pub(super) fn changed(picture: &gtk::Picture, transform: &Transform, mode: &gio::SimpleAction) {
+    let zoomed = update_mode(picture, transform, mode);
     if let Some(root) = picture.root().and_downcast::<adw::ApplicationWindow>()
         && let Some(action) = root
             .lookup_action(ACTION)
             .and_downcast::<gio::SimpleAction>()
     {
-        set(&action, effective(picture, transform));
+        set(&action, zoomed);
     }
 }
 

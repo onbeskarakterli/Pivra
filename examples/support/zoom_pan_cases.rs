@@ -231,6 +231,40 @@ pub(super) fn synthetic(app: &adw::Application) {
             w.set_default_size(800, 600);
             settle();
         }
+        if size == (1200, 1600) {
+            state.borrow_mut().reset();
+            let mode = ViewMode::Fill;
+            action.set_state(&mode.id().to_variant());
+            image_view::present(&p, Some(&tex), mode);
+            let image = (f64::from(size.0), f64::from(size.1));
+            wheel(&p, 200., 180., -1.);
+            assert_eq!(action.state().unwrap().str(), Some("manual"));
+            wheel(&p, 200., 180., 1.);
+            assert_eq!(action.state().unwrap().str(), Some("fill"));
+            drag(&p, 0., -120.);
+            let viewport = (f64::from(p.width()), f64::from(p.height()));
+            let geometry = state.borrow_mut().geometry(image, viewport, mode).unwrap();
+            assert!((geometry.y - mode.geometry(image, viewport).unwrap().y).abs() > 10.);
+            assert_eq!(
+                action.state().unwrap().str(),
+                Some("fill"),
+                "pan alone does not change scaling"
+            );
+            let paintable = p.paintable();
+            image_view::present_filtered(
+                &p,
+                Some(&tex),
+                mode.id(),
+                state.clone(),
+                Rc::new(std::cell::Cell::new(pivra::viewing::Resampling::Smooth)),
+            );
+            assert_eq!(
+                p.paintable(),
+                paintable,
+                "filter change dropped the panned geometry"
+            );
+            snapshot(&w, &p, geometry);
+        }
         // Explicit release/cancellation ignores late updates; close during a drag.
         let d = controller::<gtk::GestureDrag>(&p);
         d.emit_by_name::<()>("drag-begin", &[&0_f64, &0_f64]);

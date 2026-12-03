@@ -471,7 +471,7 @@ fn animation_kind(path: &std::path::Path) -> Option<AnimationKind> {
     let open = || {
         let file = std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(0x800) // Linux O_NONBLOCK
             .open(path)
             .ok()?;
         file.metadata().ok()?.is_file().then_some(file)

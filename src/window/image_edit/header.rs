@@ -65,11 +65,10 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
     let files = gio::Menu::new();
     files.append(Some("Save As…"), Some("win.save-image-as"));
     files.append(Some("Convert Image…"), Some("win.convert-image"));
-    files.append(Some("Export Image…"), Some("win.export-image"));
     files.append(Some("Discard Changes"), Some("win.discard-image-edits"));
     let file_menu = gtk::MenuButton::builder()
         .icon_name("document-save-as-symbolic")
-        .tooltip_text("Save As, Convert or Export Image")
+        .tooltip_text("Save As or Convert Image")
         .name("image-file-actions")
         .menu_model(&files)
         .build();

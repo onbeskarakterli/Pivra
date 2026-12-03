@@ -200,19 +200,26 @@ pub(super) fn run(app: &adw::Application) {
         .filter_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
         .find(|gesture| gesture.button() == 3)
         .unwrap();
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
     right_click.emit_by_name::<()>("pressed", &[&1i32, &30f64, &30f64]);
     let menu = widgets(image.upcast_ref())
         .into_iter()
         .find(|widget| widget.widget_name() == "media-context-menu")
         .unwrap();
-    for label in ["Convert Image…", "Export Image…", "Save As…"] {
+    for label in ["Convert Image…", "Save As…"] {
         assert!(widgets(&menu).iter().any(|widget| {
             widget
                 .downcast_ref::<gtk::Label>()
                 .is_some_and(|item| item.text() == label)
         }));
     }
-    assert!(action("convert-image").is_enabled() && action("export-image").is_enabled());
+    assert!(action("convert-image").is_enabled());
+    assert!(owner.lookup_action("export-image").is_none());
+    assert!(
+        !widgets(&menu)
+            .iter()
+            .any(|widget| widget.widget_name() == "context-action-export-image")
+    );
     let convert = widgets(&menu)
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Button>().ok())
@@ -262,13 +269,12 @@ pub(super) fn run(app: &adw::Application) {
     let converted = folder.path().join("photo-converted.jpg");
     wait("Convert writes a JPEG output", || {
         gdk_pixbuf::Pixbuf::from_file(&converted)
-            .is_ok_and(|picture| (picture.width(), picture.height()) == (64, 32))
+            .is_ok_and(|picture| (picture.width(), picture.height()) == (32, 64))
     });
     wait("successful conversion releases the save action", || {
         action("save-image-as").is_enabled()
     });
     assert_eq!(std::fs::read(&source).unwrap(), original);
-    action("transform-image").activate(Some(&"clockwise".to_variant()));
     action("save-image-as").activate(None);
     respond(dialog("Save Image As").unwrap(), "cancel");
     assert!(
@@ -671,7 +677,11 @@ pub(super) fn run_shortcuts(app: &adw::Application) {
         hint(&menu, "context-action-save-image-as").as_deref(),
         Some(save_as.as_str())
     );
-    assert_eq!(hint(&menu, "context-action-export-image"), None);
+    assert!(
+        !widgets(menu.upcast_ref())
+            .iter()
+            .any(|widget| widget.widget_name() == "context-action-export-image")
+    );
     assert_eq!(hint(&menu, "context-action-save-image"), None);
     assert_eq!(
         hint(&menu, "context-action-clockwise").as_deref(),

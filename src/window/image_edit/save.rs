@@ -14,7 +14,6 @@ use std::{
     rc::Rc,
 };
 
-pub(super) const ACTION: &str = "export-image";
 pub(super) const CONVERT: &str = "convert-image";
 pub(super) const SAVE: &str = "save-image";
 pub(super) const SAVE_AS: &str = "save-image-as";
@@ -26,7 +25,7 @@ type Finished = Box<dyn FnOnce(bool)>;
 pub(super) enum Kind {
     Save,
     SaveAs,
-    Export,
+    Resized,
     Convert,
 }
 
@@ -35,7 +34,7 @@ impl Kind {
         match self {
             Self::Save => "Save Image",
             Self::SaveAs => "Save Image As",
-            Self::Export => "Export Image",
+            Self::Resized => "Save Resized Image",
             Self::Convert => "Convert Image",
         }
     }
@@ -49,7 +48,6 @@ fn original_format(path: &Path) -> Option<Format> {
 
 pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &Rc<Undo>) {
     for (name, kind) in [
-        (ACTION, Kind::Export),
         (CONVERT, Kind::Convert),
         (SAVE, Kind::Save),
         (SAVE_AS, Kind::SaveAs),
@@ -95,7 +93,6 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
             && !super::super::slideshow::active(&window);
         let dirty = state(&window, DIRTY);
         for (name, enabled) in [
-            (ACTION, available),
             (CONVERT, available),
             (SAVE, available && dirty),
             (SAVE_AS, available),
@@ -167,11 +164,6 @@ pub(super) fn request(
         };
         finished(current);
     });
-    let edit = if kind == Kind::Convert {
-        Edit::default()
-    } else {
-        edit
-    };
     let (w, h) = edit.size((texture.width(), texture.height()));
     let output = Output {
         source,
@@ -314,7 +306,7 @@ pub(super) fn choose(
             size,
         },
         format,
-        Kind::Export,
+        Kind::Resized,
         notify,
         Box::new(|_| {}),
     );

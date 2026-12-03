@@ -128,7 +128,6 @@ fn populate(
     if editable_image && !video && !slideshow::active(window) {
         for (label, action) in [
             ("Convert Image…", image_edit::CONVERT),
-            ("Export Image…", image_edit::EXPORT),
             ("Save As…", image_edit::SAVE_AS),
         ] {
             add(label, action);

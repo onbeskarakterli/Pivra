@@ -1063,7 +1063,6 @@ pub(super) fn context_menu(app: &adw::Application) {
             "Transfer",
             "Clipboard",
             "Convert Image…",
-            "Export Image…",
             "Save As…",
             "Edit Image",
             "Zoom",

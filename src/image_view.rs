@@ -30,6 +30,8 @@ mod video_inhibit;
 pub(crate) mod video_loop;
 #[path = "video_speed.rs"]
 pub(crate) mod video_speed;
+#[path = "image_view/zoom_feedback.rs"]
+mod zoom_feedback;
 use adw::prelude::*;
 use gtk::{gio, glib};
 pub(super) use interaction::install_interaction;
@@ -292,6 +294,12 @@ impl ImageView {
             &mode_action,
             filter.clone(),
             zoom_wheel.clone(),
+        );
+        zoom_feedback::install(
+            window,
+            &mode_action,
+            (&picture, &transform),
+            (&video, &video_transform),
         );
         let mode_transform = transform.clone();
         let weak_picture = picture.downgrade();

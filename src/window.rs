@@ -748,14 +748,6 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         });
         zoom_toggle.set_child(Some(&lens));
         zoom_toggle.set_widget_name("wheel-zoom-toggle");
-        // The same GNOME accent represents explicit wheel mode or manual zoom.
-        zoom_toggle.connect_toggled(|button| {
-            if button.is_active() {
-                button.add_css_class("suggested-action");
-            } else {
-                button.remove_css_class("suggested-action");
-            }
-        });
         let zoom_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         zoom_group.set_widget_name("zoom-controls");
         zoom_group.append(&zoom_toggle);
@@ -764,26 +756,35 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         let action = window
             .lookup_action("image-mode")
             .expect("view mode action");
+        let effective_zoom = window
+            .lookup_action("image-zoomed")
+            .expect("effective zoom state");
         let input_handler = Rc::new(std::cell::OnceCell::<glib::SignalHandlerId>::new());
         let sync_zoom = {
             let button = zoom_toggle.downgrade();
-            let mode = action.downgrade();
+            let zoom = effective_zoom.downgrade();
             let wheel = wheel_zoom.clone();
             let handler = input_handler.clone();
             Rc::new(move || {
                 let Some(button) = button.upgrade() else {
                     return;
                 };
-                let manual = mode
+                let zoomed = zoom
                     .upgrade()
-                    .and_then(|a| a.state())
-                    .is_some_and(|v| v.str() == Some("manual"));
+                    .and_then(|action| action.state())
+                    .and_then(|state| state.get::<bool>())
+                    .unwrap_or_default();
                 // Feedback from the image state must not enable/persist wheel
                 // mode. Ctrl+wheel remains temporary and cannot leak to a photo.
                 let handler = handler.get().expect("zoom input binding");
                 button.block_signal(handler);
-                button.set_active(wheel.get() || manual);
+                button.set_active(wheel.get() || zoomed);
                 button.unblock_signal(handler);
+                if zoomed {
+                    button.add_css_class("suggested-action");
+                } else {
+                    button.remove_css_class("suggested-action");
+                }
                 button.set_tooltip_text(Some(if wheel.get() {
                     "Wheel zoom enabled"
                 } else {
@@ -828,8 +829,8 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         });
         window.add_controller(zoom_key);
         let weak_button = mode_button.downgrade();
+        effective_zoom.connect_notify_local(Some("state"), move |_, _| sync_zoom());
         action.connect_notify_local(Some("state"), move |action, _| {
-            sync_zoom();
             if let Some(button) = weak_button.upgrade() {
                 let state = action.state();
                 let id = state.as_ref().and_then(|v| v.str()).unwrap_or("fit");

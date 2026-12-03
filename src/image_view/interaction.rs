@@ -1,5 +1,5 @@
 //! Existing photo and video input controllers.
-use super::{manual, video_controls::toggle_playback};
+use super::{manual, video_controls::toggle_playback, zoom_feedback};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use pivra::viewing::{Resampling, Transform, ViewMode};
@@ -76,6 +76,7 @@ pub(super) fn install_video_interaction(
                 paintable.invalidate_contents();
             }
             action.set_state(&"manual".to_variant());
+            zoom_feedback::changed(&video, &state.borrow());
         }
         glib::Propagation::Stop
     });
@@ -139,6 +140,7 @@ pub(super) fn install_video_interaction(
                 paintable.invalidate_contents();
             }
             action.set_state(&"manual".to_variant());
+            zoom_feedback::changed(&video, &transform.borrow());
         }
     });
     let end = last.clone();

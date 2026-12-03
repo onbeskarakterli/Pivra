@@ -215,6 +215,7 @@ mod tests {
 #[derive(Clone, Debug, Default)]
 pub struct Transform {
     manual: Option<Geometry>,
+    manual_base: ViewMode,
     viewport: (f64, f64),
     generation: u64,
 }
@@ -276,6 +277,16 @@ impl Transform {
         self.manual = Some(g);
         Some(g)
     }
+    pub fn is_zoomed(&self, image: (f64, f64), viewport: (f64, f64)) -> bool {
+        let Some(current) = self.manual else {
+            return false;
+        };
+        let Some(base) = self.manual_base.geometry(image, viewport) else {
+            return false;
+        };
+        (current.width - base.width).abs() > base.width * 1e-6
+    }
+
     fn constrain(g: &mut Geometry, viewport: (f64, f64)) {
         g.x = if g.width <= viewport.0 {
             (viewport.0 - g.width) / 2.
@@ -318,6 +329,9 @@ impl Transform {
         g.x = x - u * g.width;
         g.y = y - v * g.height;
         Self::constrain(&mut g, viewport);
+        if self.manual.is_none() {
+            self.manual_base = mode;
+        }
         self.manual = Some(g);
         true
     }
@@ -344,6 +358,7 @@ impl Transform {
         target.y = viewport.1 / 2. - v * target.height;
         Self::constrain(&mut target, viewport);
         self.viewport = viewport;
+        self.manual_base = mode;
         self.manual = Some(target);
     }
 
@@ -366,6 +381,9 @@ impl Transform {
         g.x += delta.0;
         g.y += delta.1;
         Self::constrain(&mut g, viewport);
+        if self.manual.is_none() {
+            self.manual_base = mode;
+        }
         self.manual = Some(g);
         true
     }
@@ -373,6 +391,30 @@ impl Transform {
 #[cfg(test)]
 mod transform_tests {
     use super::*;
+    #[test]
+    fn effective_zoom_returns_to_each_baseline_with_roundoff_and_keeps_pan() {
+        let image = (640., 320.);
+        let viewport = (480., 310.);
+        let point = (120., 100.);
+        for mode in [ViewMode::Fit, ViewMode::Fill, ViewMode::Actual] {
+            let mut transform = Transform::default();
+            assert!(!transform.is_zoomed(image, viewport));
+            assert!(transform.zoom(image, viewport, mode, point, -1.));
+            assert!(transform.is_zoomed(image, viewport));
+            assert!(transform.zoom(image, viewport, ViewMode::Actual, point, 0.999_999_99));
+            assert!(!transform.is_zoomed(image, viewport));
+            if mode != ViewMode::Fit {
+                assert!(transform.pan(image, viewport, mode, (-40., 4.)));
+                assert!(!transform.is_zoomed(image, viewport));
+            }
+            if mode != ViewMode::Actual {
+                assert!(transform.is_zoomed(image, (510., 330.)));
+            }
+            transform.reset();
+            assert!(!transform.is_zoomed(image, viewport));
+        }
+    }
+
     #[test]
     fn comparison_matches_normalized_position_without_distortion() {
         let image = (1000., 800.);

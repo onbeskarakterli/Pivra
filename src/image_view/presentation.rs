@@ -25,10 +25,14 @@ pub(super) fn manual(
         current.invalidate_contents();
     } else {
         picture.set_paintable(Some(&actual_paintable::ActualPaintable::transformed(
-            texture, transform, mode, filter,
+            texture,
+            transform.clone(),
+            mode,
+            filter,
         )));
     }
     action.set_state(&"manual".to_variant());
+    super::zoom_feedback::changed(picture, &transform.borrow());
 }
 
 /// Keep a single transformed paintable for all frames of one animation.

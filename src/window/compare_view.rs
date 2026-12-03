@@ -503,6 +503,7 @@ pub(super) fn install(
         state.start(paths, token, &selection_view, &selection_undo);
     });
     window.add_action(&selected);
+    view.bind_thumbnail_compare(&selected);
     let weak = window.downgrade();
     let state = compare.clone();
     let view = view.clone();

@@ -6,6 +6,26 @@ fn widget(window: &adw::ApplicationWindow, name: &str) -> gtk::Widget {
         .find(|w| w.widget_name() == name)
         .unwrap()
 }
+fn batch_submenu(parent: &gtk::Popover) -> gtk::Popover {
+    let children = widgets(parent.upcast_ref());
+    let button = children
+        .iter()
+        .find(|widget| widget.widget_name() == "batch-submenu-button")
+        .and_then(|widget| widget.downcast_ref::<gtk::Button>())
+        .unwrap();
+    let popup = children
+        .iter()
+        .find(|widget| widget.widget_name() == "batch-submenu")
+        .cloned()
+        .and_downcast::<gtk::Popover>()
+        .unwrap();
+    button.emit_clicked();
+    wait("Batch submenu maps beside its root", || {
+        parent.is_mapped() && popup.is_mapped()
+    });
+    popup
+}
+
 pub(super) fn open_uri(window: &adw::ApplicationWindow, path: &std::path::Path) {
     window
         .lookup_action("open-file")
@@ -560,9 +580,7 @@ pub(super) fn navigation(app: &adw::Application) {
         .unwrap()
         .downcast::<gtk::ToggleButton>()
         .unwrap();
-    if !pin.is_active() {
-        pin.emit_clicked();
-    }
+    crate::strip_hold::set_always(&pin, true);
     wait("normal pinned navigation", || {
         strip.is_mapped() && controls.is_mapped() && edge.is_mapped()
     });
@@ -690,7 +708,7 @@ pub(super) fn navigation(app: &adw::Application) {
     );
     // Disabled/unpinned preferences must also survive temporary masking; hiding
     // the map must not force a disabled strip open.
-    pin.emit_clicked();
+    crate::strip_hold::set_always(&pin, false);
     pivra::settings::thumbnail_preference().set_enabled(false);
     let disabled = preferences
         .iter()
@@ -1411,9 +1429,7 @@ pub(super) fn media_file_actions(app: &adw::Application) {
         .last_child()
         .and_downcast::<gtk::ToggleButton>()
         .unwrap();
-    if !pin.is_active() {
-        pin.emit_clicked();
-    }
+    crate::strip_hold::set_always(&pin, true);
     let filter = widget(&window, "thumbnail-media-filter")
         .downcast::<gtk::DropDown>()
         .unwrap();
@@ -1768,6 +1784,183 @@ pub(super) fn comparison(app: &adw::Application) {
     );
 }
 
+pub(super) fn thumbnail_timeout_restore(app: &adw::Application) {
+    assert!(pivra::settings::load_thumbnail_pinned());
+    assert_eq!(pivra::settings::load_thumbnail_timeout(), 2);
+    let sample = tempfile::tempdir().unwrap();
+    let path = sample.path().join("photo.png");
+    std::fs::write(&path, b"controlled photo").unwrap();
+    let opened = input::OpenedFile::from_file(&gio::File::for_path(path)).unwrap();
+    window::build(app, &Default::default(), Some(opened));
+    let window = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let pin = widget(&window, "thumbnail-keep-visible")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    wait("persisted Always reveals the strip at startup", || {
+        pin.is_mapped() && pin.is_active()
+    });
+    pin.emit_clicked();
+    let value = widget(&window, "thumbnail-timeout-seconds")
+        .downcast::<gtk::Label>()
+        .unwrap();
+    assert!(value.is_mapped() && value.text() == "2 s");
+    let always = widget(&window, "thumbnail-timeout-always")
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    assert!(always.is_active());
+    window.close();
+    eprintln!("PASS fresh-process Always and retained custom timeout");
+}
+
+pub(super) fn thumbnail_opening(app: &adw::Application) {
+    let dir = tempfile::tempdir().unwrap();
+    let small = tempfile::tempdir().unwrap();
+    let path = |index: usize| dir.path().join(format!("photo-{index}.png"));
+    for index in 0..28 {
+        std::fs::write(path(index), b"controlled photo").unwrap();
+    }
+    for name in ["one.png", "two.png"] {
+        std::fs::write(small.path().join(name), b"controlled photo").unwrap();
+    }
+    pivra::settings::thumbnail_preference().set_enabled(true);
+    pivra::settings::save_thumbnail_pinned(true);
+    let initial = input::OpenedFile::from_file(&gio::File::for_path(path(14))).unwrap();
+    window::build(app, &Default::default(), Some(initial));
+    let window = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    window.set_default_size(1120, 720);
+    let strip = widget(&window, "thumbnail-strip")
+        .downcast::<gtk::ScrolledWindow>()
+        .unwrap();
+    let row = widget(&window, "thumbnail-items");
+    let adjustment = strip.hadjustment();
+    let position = |index| {
+        widgets(&row)
+            .into_iter()
+            .find(|widget| {
+                widget.widget_name() == format!("thumbnail-cell-{index}") && widget.is_mapped()
+            })
+            .and_then(|cell| cell.compute_bounds(&row))
+    };
+    let complete = |last| {
+        position(last).is_some_and(|bounds| {
+            bounds.width() > 0.
+                && bounds.x() > 500.
+                && adjustment.upper() + 1. >= f64::from(bounds.x() + bounds.width())
+                && adjustment.upper() - adjustment.page_size() > 500.
+        })
+    };
+    let matches_target = |index| {
+        position(index).is_some_and(|bounds| {
+            let page = adjustment.page_size();
+            let lower = adjustment.lower();
+            let max = (adjustment.upper() - page).max(lower);
+            let expected =
+                (f64::from(bounds.x() + bounds.width() / 2.) - page / 2.).clamp(lower, max);
+            page > 0. && bounds.width() > 0. && (adjustment.value() - expected).abs() <= 2.
+        })
+    };
+    let count = |expected| {
+        window
+            .title()
+            .is_some_and(|title| title.contains(&format!("{expected} candidates")))
+    };
+    wait(
+        "desktop-style open centers the middle item after catalog allocation",
+        || complete(27) && count(28) && matches_target(14),
+    );
+    assert!(adjustment.value() > 100.);
+    for index in [0, 1, 13, 26, 27] {
+        open_uri(&window, &path(index));
+        wait(
+            "same-window opening centers or clamps each requested item",
+            || {
+                selected(&window, &format!("photo-{index}.png"))
+                    && count(28)
+                    && complete(27)
+                    && matches_target(index)
+            },
+        );
+        if index <= 1 {
+            assert_eq!(adjustment.value(), adjustment.lower());
+        }
+        if index >= 26 {
+            assert!(
+                (adjustment.value() + adjustment.page_size() - adjustment.upper()).abs() <= 2.,
+                "index={index} adjustment={}, page={}, upper={}, cell={:?}, last={:?}",
+                adjustment.value(),
+                adjustment.page_size(),
+                adjustment.upper(),
+                position(index),
+                position(27),
+            );
+        }
+    }
+    open_uri(&window, &path(13));
+    wait("open a middle item again", || {
+        count(28) && complete(27) && matches_target(13)
+    });
+    adjustment.set_value(0.);
+    std::fs::write(path(28), b"later catalog entry").unwrap();
+    wait(
+        "incremental catalog update and allocation after manual scroll",
+        || count(29) && position(28).is_some(),
+    );
+    assert_eq!(adjustment.value(), 0.);
+
+    window
+        .lookup_action("media-sort")
+        .unwrap()
+        .activate(Some(&"name-desc".to_variant()));
+    wait(
+        "sorting reveals the selected item without jumping out of bounds",
+        || {
+            position(15).is_some_and(|bounds| {
+                f64::from(bounds.x()) + 1. >= adjustment.value()
+                    && f64::from(bounds.x() + bounds.width())
+                        <= adjustment.value() + adjustment.page_size() + 1.
+            })
+        },
+    );
+    let filter = widget(&window, "thumbnail-media-filter")
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    filter.set_selected(2);
+    wait("photo cells disappear under the video filter", || {
+        position(15).is_none()
+    });
+    filter.set_selected(1);
+    wait(
+        "active photo is revealed when the filter includes it again",
+        || {
+            position(15).is_some_and(|bounds| {
+                f64::from(bounds.x()) + 1. >= adjustment.value()
+                    && f64::from(bounds.x() + bounds.width())
+                        <= adjustment.value() + adjustment.page_size() + 1.
+            })
+        },
+    );
+    open_uri(&window, &small.path().join("two.png"));
+    wait(
+        "a fitted catalog has no leading or trailing blank scroll",
+        || {
+            count(2)
+                && position(1).is_some()
+                && adjustment.value() == adjustment.lower()
+                && adjustment.upper() <= adjustment.page_size() + 1.
+        },
+    );
+    window.close();
+    eprintln!(
+        "PASS initial thumbnail center and boundaries, repeated same-window opening, allocation, manual scroll, sort, filter and fitted catalog"
+    );
+}
+
 pub(super) fn multi_selection(app: &adw::Application) {
     let folder = if std::env::args().any(|arg| arg == "--check-batch-trash") {
         let path = std::env::var_os("XDG_DATA_HOME").expect("isolated XDG data");
@@ -1800,9 +1993,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
         .last_child()
         .and_downcast::<gtk::ToggleButton>()
         .unwrap();
-    if !pin.is_active() {
-        pin.emit_clicked();
-    }
+    crate::strip_hold::set_always(&pin, true);
     let root = widget(&window, "thumbnail-items");
     let cell = |index| {
         widgets(&root)
@@ -1844,6 +2035,11 @@ pub(super) fn multi_selection(app: &adw::Application) {
             modifiers("keyup", keys);
         }
     };
+    let select_control = widget(&window, "thumbnail-select-mode")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    let direct_compare = widget(&window, "thumbnail-compare");
+    assert!(!direct_compare.is_visible() && !select_control.is_active());
     click(2, &[]);
     wait("ordinary click still changes active media", || {
         selected(&window, "3-photo.png")
@@ -1860,6 +2056,104 @@ pub(super) fn multi_selection(app: &adw::Application) {
     wait("control-click marks active and target", || {
         count.is_mapped() && count.text() == "2 selected"
     });
+    assert!(
+        select_control.is_active(),
+        "modifier multi-selection synchronizes Select"
+    );
+    if std::env::args().any(|arg| arg == "--check-strip-timeout") {
+        let popup = widget(&window, "thumbnail-hold-popup")
+            .downcast::<gtk::Popover>()
+            .unwrap();
+        let minus = widget(&window, "thumbnail-timeout-minus")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let plus = widget(&window, "thumbnail-timeout-plus")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let always = widget(&window, "thumbnail-timeout-always")
+            .downcast::<gtk::CheckButton>()
+            .unwrap();
+        let seconds = widget(&window, "thumbnail-timeout-seconds")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        let strip = widget(&window, "thumbnail-strip");
+        let overlay = strip.parent().unwrap();
+        let hover = overlay
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .filter_map(|controller| controller.downcast::<gtk::EventControllerMotion>().ok())
+            .find(|controller| controller.name().as_deref() == Some("pivra-thumbnail-visibility"))
+            .unwrap();
+        let wait_elapsed = |millis| {
+            let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let done = passed.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(millis), move || {
+                done.set(true)
+            });
+            wait("measured idle period elapsed", || passed.get());
+        };
+        pin.emit_clicked();
+        wait("the existing pin opens the compact settings popup", || {
+            popup.is_mapped()
+        });
+        assert_eq!(seconds.text(), "1 s");
+        assert!(pin.is_active() && always.is_active() && !plus.is_sensitive());
+        always.set_active(false);
+        assert!(plus.is_sensitive() && !minus.is_sensitive());
+        plus.emit_clicked();
+        assert_eq!(seconds.text(), "2 s");
+        minus.emit_clicked();
+        assert_eq!(seconds.text(), "1 s");
+        for _ in 1..60 {
+            plus.emit_clicked();
+        }
+        assert_eq!(seconds.text(), "60 s");
+        assert!(!plus.is_sensitive());
+        for _ in 2..60 {
+            minus.emit_clicked();
+        }
+        assert_eq!(seconds.text(), "2 s");
+        always.set_active(true);
+        assert!(!plus.is_sensitive() && pin.is_active());
+        always.set_active(false);
+        assert!(plus.is_sensitive() && seconds.text() == "2 s");
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(["mousemove", "0", "0"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        hover.emit_by_name::<()>("leave", &[]);
+        wait_elapsed(2100);
+        assert!(strip.is_mapped() && popup.is_mapped());
+        popup.popdown();
+        hover.emit_by_name::<()>("leave", &[]);
+        wait_elapsed(1200);
+        assert!(
+            strip.is_mapped(),
+            "custom 2 second timer exceeds the former 1 second default"
+        );
+        wait(
+            "custom timeout hides the strip after closing the popup",
+            || !strip.is_mapped(),
+        );
+        hover.emit_by_name::<()>("motion", &[&30f64, &f64::from(overlay.height() - 12)]);
+        wait("pointer reveals the strip again", || strip.is_mapped());
+        pin.emit_clicked();
+        wait("timeout popup reopens", || popup.is_mapped());
+        always.set_active(true);
+        popup.popdown();
+        hover.emit_by_name::<()>("leave", &[]);
+        wait_elapsed(2100);
+        assert!(strip.is_mapped() && pin.is_active());
+        window.close();
+        eprintln!(
+            "PASS timeout popup, limits 1–60, 2 second auto-hide, popup suspend, Always and custom timeout retention"
+        );
+        return;
+    }
     if std::env::args().any(|arg| arg == "--check-strip-menus") {
         let switch = widget(&window, "thumbnail-select-mode")
             .downcast::<gtk::ToggleButton>()
@@ -1924,8 +2218,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
                 popup.is_mapped()
             );
         };
-        pin.emit_clicked();
-        assert!(!pin.is_active());
+        crate::strip_hold::set_always(&pin, false);
         for menu in [&selection_menu, &context_menu] {
             reveal();
             eprintln!("checking idle protection for {}", menu.widget_name());
@@ -1936,8 +2229,10 @@ pub(super) fn multi_selection(app: &adw::Application) {
             }
             wait("thumbnail menu is mapped", || menu.is_mapped());
             pause(menu);
+            let batch_popup = batch_submenu(menu);
+            pause(&batch_popup);
             let find = |name| {
-                widgets(menu.upcast_ref())
+                widgets(batch_popup.upcast_ref())
                     .into_iter()
                     .find(|w| w.widget_name() == name)
                     .unwrap()
@@ -1953,8 +2248,12 @@ pub(super) fn multi_selection(app: &adw::Application) {
             pause(&child);
             assert!(menu.is_mapped());
             native_key("Escape");
-            wait("Escape dismisses the child first", || {
-                !child.is_mapped() && menu.is_mapped()
+            wait("Escape dismisses Rotate first", || {
+                !child.is_mapped() && batch_popup.is_mapped() && menu.is_mapped()
+            });
+            native_key("Escape");
+            wait("Escape dismisses Batch next", || {
+                !batch_popup.is_mapped() && menu.is_mapped()
             });
             native_key("Escape");
             wait("Escape dismisses the root", || !menu.is_mapped());
@@ -1988,7 +2287,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
         clear.activate(None);
         switch.emit_clicked();
         assert!(switch.is_active());
-        pin.emit_clicked();
+        crate::strip_hold::set_always(&pin, true);
         click(0, &[]);
         click(1, &[]);
         click(2, &[]);
@@ -2058,7 +2357,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
             "explicit selection marks only the first clicked thumbnail",
             || count.text() == "1 selected",
         );
-        assert!(!compare.is_enabled() && !batch.is_enabled());
+        assert!(!compare.is_enabled() && !batch.is_enabled() && !direct_compare.is_visible());
         click(2, &[]);
         wait("selection menu is available for two photos", || {
             count.text() == "2 selected"
@@ -2096,14 +2395,14 @@ pub(super) fn multi_selection(app: &adw::Application) {
         });
         click(3, &[]);
         wait("three stills are marked", || count.text() == "3 selected");
-        assert!(!compare.is_enabled());
+        assert!(!compare.is_enabled() && !direct_compare.is_visible());
         click(3, &[]);
         click(2, &[]);
         click(1, &[]);
         wait("exactly one photo and one video are marked", || {
             count.text() == "2 selected"
         });
-        assert!(!compare.is_enabled());
+        assert!(!compare.is_enabled() && !direct_compare.is_visible());
         actions.popup();
         wait("incompatible pair menu is open", || popup.is_mapped());
         assert!(
@@ -2167,7 +2466,8 @@ pub(super) fn multi_selection(app: &adw::Application) {
             ),
         ] {
             open_actions();
-            let parent = button(&popup, root);
+            let batch_popup = batch_submenu(&popup);
+            let parent = button(&batch_popup, root);
             let motion = parent
                 .observe_controllers()
                 .iter::<glib::Object>()
@@ -2175,7 +2475,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
                 .find_map(|controller| controller.downcast::<gtk::EventControllerMotion>().ok())
                 .unwrap();
             motion.emit_by_name::<()>("enter", &[&5f64, &5f64]);
-            let child = find(&popup, submenu)
+            let child = find(&batch_popup, submenu)
                 .unwrap()
                 .downcast::<gtk::Popover>()
                 .unwrap();
@@ -2206,7 +2506,8 @@ pub(super) fn multi_selection(app: &adw::Application) {
             ("context-action-sanitize-selected-images", "Remove Metadata"),
         ] {
             open_actions();
-            button(&popup, name).emit_clicked();
+            let submenu = batch_submenu(&popup);
+            button(&submenu, name).emit_clicked();
             wait("selection action opens options", || {
                 chooser(&window).is_some()
             });
@@ -2277,7 +2578,8 @@ pub(super) fn multi_selection(app: &adw::Application) {
                     label.widget_name() == "context-menu-shortcut" && label.text() == escape
                 })
             }));
-            let row = find(&menu, "context-action-convert-selected-images")
+            let submenu = batch_submenu(&menu);
+            let row = find(&submenu, "context-action-convert-selected-images")
                 .unwrap()
                 .downcast::<gtk::Button>()
                 .unwrap();
@@ -2304,7 +2606,8 @@ pub(super) fn multi_selection(app: &adw::Application) {
             popup.is_mapped()
         });
         assert!(find(&popup, "context-action-compare-selected-images").is_none());
-        let row = find(&popup, "context-action-convert-selected-images")
+        let submenu = batch_submenu(&popup);
+        let row = find(&submenu, "context-action-convert-selected-images")
             .unwrap()
             .downcast::<gtk::Button>()
             .unwrap();
@@ -2674,7 +2977,18 @@ pub(super) fn multi_selection(app: &adw::Application) {
     if std::env::args().any(|arg| arg == "--check-compare-selected") {
         let compare = window.lookup_action("compare-selected-images").unwrap();
         wait("two still candidates verified", || compare.is_enabled());
-        compare.activate(None);
+        let direct = widget(&window, "thumbnail-compare")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let select = widget(&window, "thumbnail-select-mode")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap();
+        assert!(direct.is_mapped() && select.is_active());
+        assert_eq!(
+            direct.prev_sibling().unwrap().widget_name(),
+            "thumbnail-selection-actions"
+        );
+        direct.emit_clicked();
         let root = widget(&window, "image-comparison");
         wait("comparison started for marked photos", || root.is_mapped());
         let labels: Vec<_> = widgets(&root)

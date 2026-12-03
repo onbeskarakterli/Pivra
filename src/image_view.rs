@@ -537,6 +537,10 @@ impl ImageView {
     ) {
         self.thumbnail_strip.set_catalog(photos, selected);
     }
+    #[allow(dead_code, reason = "Standalone probes omit the open-file action")]
+    pub(super) fn begin_thumbnail_catalog(&self) {
+        self.thumbnail_strip.begin_catalog();
+    }
     #[allow(dead_code)]
     pub(super) fn finish_initial_thumbnail_catalog(&self, selected: Option<usize>) {
         self.thumbnail_strip.finish_initial_catalog(selected);
@@ -583,6 +587,11 @@ impl ImageView {
     )]
     pub(super) fn dismiss_thumbnail_popups(&self) {
         self.thumbnail_strip.close_popups();
+    }
+
+    #[allow(dead_code, reason = "Standalone probes omit the comparison controller")]
+    pub(super) fn bind_thumbnail_compare(&self, action: &gtk::gio::SimpleAction) {
+        self.thumbnail_strip.bind_compare(action);
     }
 
     #[allow(dead_code, reason = "Standalone probes omit batch conversion")]

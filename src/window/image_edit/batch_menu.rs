@@ -58,49 +58,51 @@ fn populate(menu: &gtk::Popover, window: &adw::ApplicationWindow, menus: &Rc<Men
             .build();
         content.append(&row);
     }
-    let photos = [
-        ("Batch Convert…", batch::ACTION),
-        ("Batch Resize…", batch::RESIZE),
-    ];
-    let mut image_actions = false;
-    for (title, name) in photos {
-        if enabled(name) {
-            add(title, name);
-            image_actions = true;
-        }
-    }
-    for (title, id, action, options) in [
-        (
-            "Batch Rotate",
-            "batch-rotate",
-            batch::ROTATE,
-            batch::ROTATIONS,
-        ),
-        ("Batch Flip", "batch-flip", batch::FLIP, batch::FLIPS),
-    ] {
-        if enabled(action) {
-            context_menu::add_submenu(
-                &content,
-                window,
-                menus,
-                title,
-                id,
-                action,
-                options.iter().copied(),
-            );
-            image_actions = true;
-        }
-    }
-    if image_actions {
+    let can_batch = [
+        batch::ACTION,
+        batch::RESIZE,
+        batch::ROTATE,
+        batch::FLIP,
+        "batch-rename",
+        batch::SANITIZE,
+    ]
+    .into_iter()
+    .any(enabled);
+    if can_batch {
+        context_menu::append_scoped_cascade(&content, menus, "Batch", "batch", |choices, scope| {
+            let row = |title, name| {
+                if enabled(name) {
+                    choices.append(&rows::action(window, scope, title, name, None, true));
+                }
+            };
+            row("Convert…", batch::ACTION);
+            row("Resize…", batch::RESIZE);
+            for (title, id, action, options) in [
+                ("Rotate", "batch-rotate", batch::ROTATE, batch::ROTATIONS),
+                ("Flip", "batch-flip", batch::FLIP, batch::FLIPS),
+            ] {
+                if enabled(action) {
+                    context_menu::add_submenu(
+                        choices,
+                        window,
+                        scope,
+                        title,
+                        id,
+                        action,
+                        options.iter().copied(),
+                    );
+                }
+            }
+            row("Rename…", "batch-rename");
+            row("Remove Metadata…", batch::SANITIZE);
+        });
         separator();
     }
     for (title, name) in [
-        ("Batch Rename…", "batch-rename"),
         ("Copy To…", "copy-to"),
         ("Move To…", "move-to"),
         ("Copy Files", "copy-files"),
         ("Copy Paths", super::super::clipboard::PATHS),
-        ("Remove Metadata…", batch::SANITIZE),
     ] {
         if enabled(name) {
             add(title, name);

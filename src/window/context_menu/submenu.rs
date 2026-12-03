@@ -3,26 +3,37 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 
 pub(in super::super) struct Menus {
     root: glib::WeakRef<gtk::Popover>,
+    parent: Option<Weak<Self>>,
     child: RefCell<Option<glib::WeakRef<gtk::Popover>>>,
     pending: RefCell<Option<glib::SourceId>>,
     generation: Cell<u64>,
 }
 impl Menus {
-    pub(in super::super) fn new(root: &gtk::Popover, window: &adw::ApplicationWindow) -> Rc<Self> {
+    fn for_popup(root: &gtk::Popover, parent: Option<Weak<Self>>) -> Rc<Self> {
         let state = Rc::new(Self {
             root: root.downgrade(),
+            parent,
             child: RefCell::new(None),
             pending: RefCell::new(None),
             generation: Cell::new(0),
         });
         let closing = state.clone();
         root.connect_unmap(move |_| closing.close_child());
+        state
+    }
+
+    pub(super) fn submenu(self: &Rc<Self>, popup: &gtk::Popover) -> Rc<Self> {
+        Self::for_popup(popup, Some(Rc::downgrade(self)))
+    }
+
+    pub(in super::super) fn new(root: &gtk::Popover, window: &adw::ApplicationWindow) -> Rc<Self> {
+        let state = Self::for_popup(root, None);
         let closing = state.clone();
         window.connect_is_active_notify(move |w| {
             if !w.is_active() && !Self::owner_active(w) {
@@ -111,6 +122,22 @@ impl Menus {
             root.popdown();
         }
     }
+    pub(super) fn close_tree(&self) {
+        if let Some(parent) = self.parent.as_ref().and_then(Weak::upgrade) {
+            parent.close_tree();
+        } else {
+            self.close();
+        }
+    }
+
+    fn has_mapped_child(&self) -> bool {
+        self.child
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+            .is_some_and(|popup| popup.is_mapped())
+    }
+
     fn open_child(&self, child: &gtk::Popover) {
         self.cancel_hover();
         if child.is_visible() {
@@ -148,7 +175,12 @@ impl Menus {
         });
         button.add_controller(focus);
     }
-    pub(super) fn watch_parent(self: &Rc<Self>, button: &gtk::Button, popup: &gtk::Popover) {
+    pub(super) fn watch_parent(
+        self: &Rc<Self>,
+        button: &gtk::Button,
+        popup: &gtk::Popover,
+        scope: &Rc<Self>,
+    ) {
         popup.set_parent(button);
         popup.set_position(gtk::PositionType::Right);
         popup.set_valign(gtk::Align::Start);
@@ -215,8 +247,12 @@ impl Menus {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let state = Rc::downgrade(self);
         let child = popup.downgrade();
+        let row = button.downgrade();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
-            if key == gdk::Key::Right && modifiers.is_empty() {
+            if key == gdk::Key::Right
+                && modifiers.is_empty()
+                && row.upgrade().is_some_and(|row| row.has_focus())
+            {
                 if let (Some(state), Some(child)) = (state.upgrade(), child.upgrade()) {
                     state.open_child(&child);
                 }
@@ -228,9 +264,15 @@ impl Menus {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let state = Rc::downgrade(self);
+        let scope = Rc::downgrade(scope);
         let parent = button.downgrade();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
-            if matches!(key, gdk::Key::Escape | gdk::Key::Left) && modifiers.is_empty() {
+            if matches!(key, gdk::Key::Escape | gdk::Key::Left)
+                && modifiers.is_empty()
+                && !scope
+                    .upgrade()
+                    .is_some_and(|scope| scope.has_mapped_child())
+            {
                 if let Some(state) = state.upgrade() {
                     state.close_child();
                 }

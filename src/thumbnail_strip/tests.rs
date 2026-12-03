@@ -2,6 +2,22 @@
 use super::*;
 use pivra::thumbnail_manager::Permit;
 #[test]
+fn opening_centers_in_actual_viewport_while_navigation_only_reveals() {
+    let center = |left| {
+        Alignment::Center(0)
+            .target(left, 120., 0., 600.)
+            .clamp(0., 1800.)
+    };
+    assert_eq!(center(0.), 0.);
+    assert_eq!(center(120.), 0.);
+    assert_eq!(center(1140.), 900.);
+    assert_eq!(center(2160.), 1800.);
+    assert_eq!(center(2280.), 1800.);
+    assert_eq!(Alignment::Reveal(0).target(780., 120., 100., 600.), 300.);
+    assert_eq!(Alignment::Reveal(0).target(450., 120., 100., 600.), 100.);
+}
+
+#[test]
 fn physical_wheel_doubles_distance_without_altering_surface_scroll() {
     assert_eq!(scroll_distance(0., 1., gdk::ScrollUnit::Wheel), 96.);
     assert_eq!(scroll_distance(-2., 4., gdk::ScrollUnit::Wheel), -192.);

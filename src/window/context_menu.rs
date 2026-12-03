@@ -257,6 +257,16 @@ fn append_cascade(
     id: &str,
     populate: impl FnOnce(&gtk::Box),
 ) {
+    append_scoped_cascade(content, menus, label, id, |choices, _| populate(choices));
+}
+
+pub(super) fn append_scoped_cascade(
+    content: &gtk::Box,
+    menus: &Rc<submenu::Menus>,
+    label: &str,
+    id: &str,
+    populate: impl FnOnce(&gtk::Box, &Rc<submenu::Menus>),
+) {
     let (button, _, arrow) = rows::row(label, gtk::AccessibleRole::MenuItem);
     button.set_widget_name(&format!("{id}-submenu-button"));
     arrow.set_icon_name(Some("pan-end-symbolic"));
@@ -268,9 +278,10 @@ fn append_cascade(
     child.set_widget_name(&format!("{id}-submenu"));
     child.add_css_class("menu");
     let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    populate(&choices);
+    let scope = menus.submenu(&child);
+    populate(&choices, &scope);
     child.set_child(Some(&choices));
-    menus.watch_parent(&button, &child);
+    menus.watch_parent(&button, &child, &scope);
     content.append(&button);
 }
 

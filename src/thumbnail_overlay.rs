@@ -57,6 +57,8 @@ mod row;
 #[path = "thumbnail_strip.rs"]
 #[allow(dead_code)] // Standalone ImageView probes exercise only subsets of window integration.
 mod strip;
+#[path = "thumbnail_overlay/timeout.rs"]
+mod timeout;
 pub(crate) use strip::{ThumbnailStats, ThumbnailStrip};
 pub(crate) fn install(
     window: &impl IsA<gtk::Window>,
@@ -113,6 +115,7 @@ pub(crate) fn install(
         .icon_name("bookmark-new-symbolic")
         .tooltip_text("Keep thumbnail strip visible")
         .build();
+    pin.set_widget_name("thumbnail-keep-visible");
     pin.add_css_class("pivra-thumbnail-pin");
     pin.set_active(false);
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -144,7 +147,15 @@ pub(crate) fn install(
     mark_count.add_css_class("pivra-thumbnail-mark-count");
     let selection = row::selection_button(mark_count);
     let select_mode = row::select_toggle();
-    thumbnails.bind_selection_controls(&select_mode, &selection);
+    let compare = gtk::Button::builder()
+        .name("thumbnail-compare")
+        .label("Compare")
+        .tooltip_text("Compare Selected Images")
+        .action_name("win.compare-selected-images")
+        .visible(false)
+        .build();
+    thumbnails.bind_selection_controls(&select_mode, &selection, &compare);
+    controls.prepend(&compare);
     controls.prepend(&selection);
     controls.prepend(mark_count);
     controls.prepend(&select_mode);
@@ -176,7 +187,6 @@ pub(crate) fn install(
     pin.set_active(saved_pinned);
     if saved_pinned {
         pin.add_css_class("pivra-pinned");
-        pin.set_tooltip_text(Some("Unpin thumbnail strip"));
     }
     let state = Rc::new(Visibility {
         available,
@@ -189,6 +199,7 @@ pub(crate) fn install(
         pin: pin.downgrade(),
         controls: controls.downgrade(),
         pinned: Cell::new(saved_pinned),
+        idle_seconds: Cell::new(pivra::settings::load_thumbnail_timeout()),
         overlay: overlay.downgrade(),
         near: Cell::new(false),
         pointer_y: Cell::new(None),
@@ -243,34 +254,7 @@ pub(crate) fn install(
             click.preference.set_enabled(!click.preference.enabled());
         }
     });
-    let pin_click = state.clone();
-    pin.connect_clicked(move |_| {
-        let pinned = !pin_click.pinned.get();
-        pin_click.pinned.set(pinned);
-        pivra::settings::save_thumbnail_pinned(pinned);
-        pin_click.cancel();
-        if pinned && !pin_click.preference.enabled() {
-            pin_click.preference.set_enabled(true);
-        }
-        if let Some(pin) = pin_click.pin.upgrade() {
-            pin.set_active(pinned);
-            pin.set_icon_name("bookmark-new-symbolic");
-            if pinned {
-                pin.add_css_class("pivra-pinned");
-            } else {
-                pin.remove_css_class("pivra-pinned");
-            }
-            pin.set_tooltip_text(Some(if pinned {
-                "Unpin thumbnail strip"
-            } else {
-                "Keep thumbnail strip visible"
-            }));
-        }
-        pin_click.render(pinned || pin_click.near.get() || pin_click.shown.get());
-        if !pinned && !pin_click.near.get() {
-            pin_click.schedule(pin_click.idle_delay());
-        }
-    });
+    timeout::install(&pin, &state);
     let resize = gtk::GestureDrag::new();
     resize.set_button(1);
     let start_height = Rc::new(Cell::new(saved_height));
@@ -472,6 +456,7 @@ struct Visibility {
     pin: glib::WeakRef<gtk::ToggleButton>,
     controls: glib::WeakRef<gtk::Box>,
     pinned: Cell<bool>,
+    idle_seconds: Cell<u32>,
     overlay: glib::WeakRef<gtk::Overlay>,
     near: Cell<bool>,
     pointer_y: Cell<Option<f64>>,
@@ -520,9 +505,46 @@ impl Visibility {
         }
     }
 
-    fn idle_delay(&self) -> u64 {
-        1000
+    fn set_always(self: &Rc<Self>, always: bool) {
+        self.pinned.set(always);
+        pivra::settings::save_thumbnail_pinned(always);
+        if always && !self.preference.enabled() {
+            self.preference.set_enabled(true);
+        }
+        if let Some(pin) = self.pin.upgrade() {
+            pin.set_active(always);
+            if always {
+                pin.add_css_class("pivra-pinned");
+            } else {
+                pin.remove_css_class("pivra-pinned");
+            }
+        }
+        self.render(always || self.near.get() || self.shown.get());
+        self.restart_idle();
     }
+
+    fn set_idle_seconds(self: &Rc<Self>, seconds: u32) {
+        let seconds = seconds.clamp(
+            pivra::settings::THUMBNAIL_TIMEOUT_MIN,
+            pivra::settings::THUMBNAIL_TIMEOUT_MAX,
+        );
+        if self.idle_seconds.replace(seconds) != seconds {
+            pivra::settings::save_thumbnail_timeout(seconds);
+            self.restart_idle();
+        }
+    }
+
+    fn restart_idle(self: &Rc<Self>) {
+        self.cancel();
+        if self.shown.get() && !self.pinned.get() && !self.near.get() {
+            self.schedule(self.idle_delay());
+        }
+    }
+
+    fn idle_delay(&self) -> u64 {
+        u64::from(self.idle_seconds.get()) * 1_000
+    }
+
     fn disconnect_layout(&self) {
         if let Some((clock, handler)) = self.layout.borrow_mut().take() {
             clock.disconnect(handler);

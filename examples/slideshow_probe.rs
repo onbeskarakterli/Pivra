@@ -106,6 +106,8 @@ mod render_frame;
 mod slideshow_click;
 #[path = "support/slideshow_effects.rs"]
 mod slideshow_effects;
+#[path = "support/strip_hold.rs"]
+mod strip_hold;
 #[path = "support/toolbar_ux.rs"]
 mod toolbar_ux;
 #[path = "support/undo_integration.rs"]
@@ -421,6 +423,14 @@ fn main() {
     }
     if std::env::args().any(|s| s == "--development-combined-undo") {
         undo_integration::run(&app);
+        return;
+    }
+    if std::env::args().any(|s| s == "--development-strip-timeout-restore") {
+        development_features::thumbnail_timeout_restore(&app);
+        return;
+    }
+    if std::env::args().any(|s| s == "--development-thumbnail-opening") {
+        development_features::thumbnail_opening(&app);
         return;
     }
     if std::env::args().any(|s| s == "--development-multi-selection") {

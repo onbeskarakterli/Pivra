@@ -134,7 +134,7 @@ pub(in super::super) fn action(
     let weak = Rc::downgrade(menus);
     button.connect_clicked(move |_| {
         if let Some(menus) = weak.upgrade() {
-            menus.close();
+            menus.close_tree();
         }
     });
     if root_row {

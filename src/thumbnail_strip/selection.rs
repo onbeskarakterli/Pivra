@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Selection {
     anchor: Option<PathBuf>,
     marked: HashSet<PathBuf>,
+    explicit: bool,
 }
 
 impl Selection {
@@ -74,8 +75,21 @@ impl Selection {
     }
 
     pub(super) fn clear(&mut self) {
+        self.explicit = false;
         self.marked.clear();
         self.anchor = None;
+    }
+
+    pub(super) fn begin_explicit(&mut self) {
+        self.explicit = true;
+    }
+
+    pub(super) fn explicit(&self) -> bool {
+        self.explicit
+    }
+
+    pub(super) fn selecting(&self) -> bool {
+        self.explicit || self.marked.len() > 1
     }
 
     pub(super) fn has_marks(&self) -> bool {
@@ -86,6 +100,24 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn select_indicator_tracks_explicit_intent_and_all_marks() {
+        let paths = ["a.png", "b.png", "c.mp4"].map(PathBuf::from);
+        let mut selection = Selection::default();
+        selection.begin_explicit();
+        assert!(selection.selecting() && !selection.has_marks());
+        selection.clear();
+        assert!(!selection.selecting());
+        selection.modify(&paths[1], &paths, Some(&paths[0]), true, false);
+        assert!(selection.selecting() && !selection.explicit());
+        selection.reconcile(&[(0, paths[0].clone())]);
+        assert!(!selection.selecting() && selection.has_marks());
+        selection.all(&paths);
+        assert!(selection.selecting());
+        selection.clear();
+        assert!(paths.iter().all(|path| !selection.contains(path)));
+    }
+
     #[test]
     fn marks_use_filtered_range_order_and_survive_reordering() {
         let paths: Vec<_> = ["a.jpg", "b.mp4", "c.png", "d.png"]

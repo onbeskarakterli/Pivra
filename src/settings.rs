@@ -127,6 +127,32 @@ pub fn save_thumbnail_height(height: i32) {
     }
 }
 
+pub const THUMBNAIL_TIMEOUT_MIN: u32 = 1;
+pub const THUMBNAIL_TIMEOUT_MAX: u32 = 60;
+const THUMBNAIL_TIMEOUT_DEFAULT: u32 = 1;
+const THUMBNAIL_TIMEOUT_KEY: &str = "thumbnail-idle-seconds.conf";
+
+fn parse_thumbnail_timeout(value: &str) -> u32 {
+    value
+        .trim()
+        .parse()
+        .ok()
+        .filter(|seconds| (THUMBNAIL_TIMEOUT_MIN..=THUMBNAIL_TIMEOUT_MAX).contains(seconds))
+        .unwrap_or(THUMBNAIL_TIMEOUT_DEFAULT)
+}
+
+pub fn load_thumbnail_timeout() -> u32 {
+    load_toolbar_preference(THUMBNAIL_TIMEOUT_KEY)
+        .as_deref()
+        .map_or(THUMBNAIL_TIMEOUT_DEFAULT, parse_thumbnail_timeout)
+}
+
+pub fn save_thumbnail_timeout(seconds: u32) {
+    if (THUMBNAIL_TIMEOUT_MIN..=THUMBNAIL_TIMEOUT_MAX).contains(&seconds) {
+        save_toolbar_preference(THUMBNAIL_TIMEOUT_KEY, &format!("{seconds}\n"));
+    }
+}
+
 /// Pin state is distinct from the thumbnail enabled preference.
 pub fn load_thumbnail_pinned() -> bool {
     let path = glib::user_config_dir().join("pivra/thumbnail-pinned.conf");

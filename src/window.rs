@@ -1417,6 +1417,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                 state.warning = false;
                 state.revision = state.revision.wrapping_add(1);
                 open_banner.set_reveal_child(false);
+                open_view.begin_thumbnail_catalog();
                 update_title(&window, &open_title, &state);
                 display_selected(&open_view, &state);
             }

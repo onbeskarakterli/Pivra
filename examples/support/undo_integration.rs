@@ -65,9 +65,7 @@ pub(super) fn run(app: &adw::Application) {
         .last_child()
         .and_downcast::<gtk::ToggleButton>()
         .unwrap();
-    if !pin.is_active() {
-        pin.emit_clicked();
-    }
+    crate::strip_hold::set_always(&pin, true);
     let key = development_features::native_key;
     let activate = |name| window.lookup_action(name).unwrap().activate(None);
     let focused = || {

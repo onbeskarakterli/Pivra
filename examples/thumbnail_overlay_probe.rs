@@ -21,6 +21,8 @@ mod raw_loader;
 mod raw_ppm;
 #[path = "support/render_frame.rs"]
 mod render_frame;
+#[path = "support/strip_hold.rs"]
+mod strip_hold;
 #[path = "../src/window.rs"]
 mod window;
 static CORRUPT_DURING_LOAD: std::sync::atomic::AtomicBool =

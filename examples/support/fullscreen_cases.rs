@@ -353,9 +353,7 @@ fn production(app: &adw::Application, native: bool) {
         .last_child()
         .and_downcast::<gtk::ToggleButton>()
         .unwrap();
-    if !pin.is_active() {
-        pin.emit_clicked();
-    }
+    crate::strip_hold::set_always(&pin, true);
     assert!(pin.is_active());
     let row: gtk::Box = find(w.upcast_ref(), "thumbnail-items");
     wait(|| row.first_child().is_some());

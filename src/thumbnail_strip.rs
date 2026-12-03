@@ -29,6 +29,29 @@ fn scroll_distance(dx: f64, dy: f64, unit: gdk::ScrollUnit) -> f64 {
     delta * 48. * wheel_multiplier
 }
 
+#[derive(Clone, Copy)]
+enum Alignment {
+    Reveal(usize),
+    Center(usize),
+}
+
+impl Alignment {
+    fn index(self) -> usize {
+        match self {
+            Self::Reveal(index) | Self::Center(index) => index,
+        }
+    }
+
+    fn target(self, left: f64, width: f64, offset: f64, page: f64) -> f64 {
+        match self {
+            Self::Center(_) => left + width / 2. - page / 2.,
+            Self::Reveal(_) if left < offset => left,
+            Self::Reveal(_) if left + width > offset + page => left + width - page,
+            Self::Reveal(_) => offset,
+        }
+    }
+}
+
 const BUDGET: usize = 16 * 1024 * 1024;
 const LIMIT: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,10 +98,11 @@ struct Inner {
     mark_count: gtk::Label,
     select_mode: glib::WeakRef<gtk::ToggleButton>,
     selection_button: glib::WeakRef<gtk::MenuButton>,
+    compare_button: glib::WeakRef<gtk::Button>,
     visibility: RefCell<Weak<Visibility>>,
     clear_marks: glib::WeakRef<gio::SimpleAction>,
     click_modifiers: Cell<Option<(usize, gdk::ModifierType)>>,
-    initial: Cell<Option<usize>>,
+    initial: Cell<Option<Alignment>>,
     initialized: Cell<bool>,
     restore: Cell<Option<f64>>,
     epoch: Cell<u64>,
@@ -132,6 +156,7 @@ impl ThumbnailStrip {
             mark_count,
             select_mode: glib::WeakRef::new(),
             selection_button: glib::WeakRef::new(),
+            compare_button: glib::WeakRef::new(),
             visibility: RefCell::default(),
             clear_marks: glib::WeakRef::new(),
             click_modifiers: Cell::new(None),
@@ -197,6 +222,7 @@ impl ThumbnailStrip {
         wheel.connect_scroll(move |wheel, dx, dy| {
             if let Some(i) = weak.upgrade() {
                 i.initial.set(None);
+                i.restore.set(None);
                 let adj = i.scroller.hadjustment();
                 let delta = scroll_distance(dx, dy, wheel.unit());
                 adj.set_value((adj.value() + delta).clamp(
@@ -238,6 +264,7 @@ impl ThumbnailStrip {
                 drag_flag.set(true);
                 trace_click(&format!("drag-update dx={dx:.1}"));
                 i.initial.set(None);
+                i.restore.set(None);
                 let adj = i.scroller.hadjustment();
                 let limit = (adj.upper() - adj.page_size()).max(adj.lower());
                 adj.set_value((origin.get() - dx).clamp(adj.lower(), limit));
@@ -372,20 +399,38 @@ impl ThumbnailStrip {
         &self,
         select: &gtk::ToggleButton,
         menu: &gtk::MenuButton,
+        compare: &gtk::Button,
     ) {
         self.0.select_mode.set(Some(select));
         self.0.selection_button.set(Some(menu));
+        self.0.compare_button.set(Some(compare));
         let weak = Rc::downgrade(&self.0);
         // GtkToggleButton updates active in its clicked class handler.
         // set_active() alone (as used by Clear Selection) never clicks.
         select.connect_clicked(move |toggle| {
-            if !toggle.is_active()
-                && let Some(inner) = weak.upgrade()
-                && let Some(clear) = inner.clear_marks.upgrade()
-            {
-                clear.activate(None);
+            if let Some(inner) = weak.upgrade() {
+                if toggle.is_active() {
+                    inner.marks.borrow_mut().begin_explicit();
+                    inner.redraw_marks();
+                } else if let Some(clear) = inner.clear_marks.upgrade() {
+                    if clear.is_enabled() {
+                        clear.activate(None);
+                    } else {
+                        // Explicit Select can be turned off before any marks.
+                        inner.clear_selection();
+                    }
+                }
             }
         });
+    }
+
+    pub(crate) fn bind_compare(&self, action: &gio::SimpleAction) {
+        if let Some(button) = self.0.compare_button.upgrade() {
+            action
+                .bind_property("enabled", &button, "visible")
+                .sync_create()
+                .build();
+        }
     }
 
     pub(crate) fn selection_button(&self) -> glib::WeakRef<gtk::MenuButton> {
@@ -410,11 +455,7 @@ impl ThumbnailStrip {
         let weak = Rc::downgrade(&self.0);
         clear.connect_activate(move |_, _| {
             if let Some(inner) = weak.upgrade() {
-                inner.marks.borrow_mut().clear();
-                if let Some(toggle) = inner.select_mode.upgrade() {
-                    toggle.set_active(false);
-                }
-                inner.redraw_marks();
+                inner.clear_selection();
             }
         });
         window.add_action(&clear);
@@ -467,7 +508,7 @@ impl ThumbnailStrip {
         }
         i.redraw_marks();
         i.last_visible.set(None);
-        i.initial.set(i.selected.get());
+        i.queue_alignment(i.selected.get(), true);
         i.restore.set(None);
         if i.scroller.is_mapped() {
             i.build();
@@ -521,11 +562,17 @@ impl ThumbnailStrip {
             largest_texture: e.iter().map(|e| e.cost).max().unwrap_or(0),
         }
     }
+    pub(crate) fn begin_catalog(&self) {
+        self.0.initialized.set(false);
+        self.0.initial.set(None);
+        self.0.restore.set(None);
+    }
+
     pub(crate) fn finish_initial_catalog(&self, selected: Option<usize>) {
         // The production window first supplies a singleton, then its asynchronous
-        // folder scan. Only the first completed scan gets this initial anchor.
+        // folder scan. Only the first completed scan for an open centers.
         if !self.0.initialized.replace(true) {
-            self.0.initial.set(selected);
+            self.0.initial.set(selected.map(Alignment::Center));
             self.0.restore.set(None);
             self.0.scroller.queue_draw();
             if !self.0.scroller.is_mapped() {
@@ -562,7 +609,18 @@ impl ThumbnailStrip {
                 i.scroller.is_mapped()
             ),
         );
-        let changed = i.selected.replace(selected) != selected;
+        let previous = i.selected.replace(selected);
+        let same_media = if previous.is_none() && selected.is_none() {
+            true
+        } else {
+            let entries = i.entries.borrow();
+            entries
+                .iter()
+                .find(|entry| Some(entry.index.get()) == previous)
+                .zip(photos.iter().find(|(index, _)| Some(*index) == selected))
+                .is_some_and(|(entry, (_, path))| entry.path == *path)
+        };
+        let changed = previous != selected || !same_media;
         if changed {
             i.last_visible.set(None);
         }
@@ -570,7 +628,7 @@ impl ThumbnailStrip {
         // and subsequent Left/Right navigation. While unmapped, retain the
         // target until the strip is shown again; never force it open.
         if i.initial.get().is_some() || (changed && i.initialized.get()) {
-            i.initial.set(selected);
+            i.queue_alignment(selected, same_media);
         }
         let same = {
             let e = i.entries.borrow();
@@ -621,7 +679,7 @@ impl ThumbnailStrip {
             }
             i.entries.replace(next);
             if first || i.initial.get().is_some() {
-                i.initial.set(selected);
+                i.queue_alignment(selected, same_media);
                 i.restore.set(None);
             } else {
                 i.restore.set(Some(offset));
@@ -672,6 +730,11 @@ impl Inner {
             .collect()
     }
 
+    fn clear_selection(&self) {
+        self.marks.borrow_mut().clear();
+        self.redraw_marks();
+    }
+
     fn redraw_marks(&self) {
         let marks = self.marks.borrow();
         let mut count = 0;
@@ -691,10 +754,13 @@ impl Inner {
                     ))]);
             }
         }
+        if let Some(toggle) = self.select_mode.upgrade() {
+            toggle.set_active(marks.selecting());
+        }
         self.mark_count.set_label(&format!("{count} selected"));
         self.mark_count.set_visible(count > 1);
         if let Some(clear) = self.clear_marks.upgrade() {
-            clear.set_enabled(marks.has_marks());
+            clear.set_enabled(marks.has_marks() || marks.explicit());
             let (revision, _) = clear
                 .state()
                 .and_then(|v| v.get::<(u64, u64)>())
@@ -710,10 +776,10 @@ impl Inner {
 
     fn dispatch_click(&self, index: usize, modifiers: gdk::ModifierType) {
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
-        let selecting = self
-            .select_mode
-            .upgrade()
-            .is_some_and(|toggle| toggle.is_active());
+        let (selecting, explicit) = {
+            let marks = self.marks.borrow();
+            (marks.selecting(), marks.explicit())
+        };
         let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK) || !shift && selecting;
         let (path, button, active) = {
             let entries = self.entries.borrow();
@@ -738,7 +804,7 @@ impl Inner {
             self.marks.borrow_mut().modify(
                 &path,
                 &self.visible_paths(),
-                if selecting && !shift {
+                if explicit && !shift {
                     None
                 } else {
                     active.as_deref()
@@ -777,12 +843,15 @@ impl Inner {
             return;
         }
         let entries = self.entries.borrow();
-        let selected = entries
+        let included: Vec<_> = entries
             .iter()
-            .position(|e| Some(e.index.get()) == self.selected.get());
-        // Match the initial strip alignment: selected item stays visible,
-        // scrolling just enough to reveal it. Hidden widgets have no measured
-        // viewport, so estimate the cell pitch from the fixed width + spacing.
+            .filter(|entry| self.included(entry))
+            .collect();
+        let selected = included
+            .iter()
+            .position(|entry| Some(entry.index.get()) == self.selected.get());
+        // Prime the viewport likely to be centered around the selected item.
+        // Hidden widgets have no allocations, so estimate from cell pitch.
         // Hidden scrollers and their intermediate parents report width 0.
         // Use the allocated window viewport rather than treating zero as one
         // cell; otherwise only the selected image gets warmed on startup.
@@ -796,23 +865,24 @@ impl Inner {
         let pitch = self.cell_size.get().0 + 8;
         let slots = (((viewport_width - 16).max(pitch) / pitch).max(1) as usize)
             .min(24)
-            .min(entries.len());
+            .min(included.len());
         let start = selected
-            .map(|n| n.saturating_add(1).saturating_sub(slots))
+            .map(|n| {
+                n.saturating_sub(slots / 2)
+                    .min(included.len().saturating_sub(slots))
+            })
             .unwrap_or(0);
-        let end = (start + slots).min(entries.len());
+        let end = (start + slots).min(included.len());
         let mut paths = Vec::with_capacity(slots);
         // Prioritize the selected image, then the neighbors actually expected
         // in the initial viewport, not unrelated images at the folder start.
         if let Some(n) = selected {
-            if self.included(&entries[n])
-                && entries[n].phase == Phase::Pending
-                && !crate::raw_loader::is_dng(&entries[n].path)
-            {
-                paths.push(entries[n].path.clone());
+            let entry = included[n];
+            if entry.phase == Phase::Pending && !crate::raw_loader::is_dng(&entry.path) {
+                paths.push(entry.path.clone());
             }
         }
-        for e in &entries[start..end] {
+        for e in &included[start..end] {
             // RAW requires a full, expensive decode in the experimental path.
             // Reserve hidden warming for normal media so a single DNG cannot
             // delay all visible photo thumbnails. Visible DNG uses the normal
@@ -1306,8 +1376,20 @@ impl Inner {
         });
         self.building.replace(Some(id));
     }
+    fn queue_alignment(&self, selected: Option<usize>, same_media: bool) {
+        let center = same_media && matches!(self.initial.get(), Some(Alignment::Center(_)));
+        self.initial.set(selected.map(if center {
+            Alignment::Center
+        } else {
+            Alignment::Reveal
+        }));
+    }
+
     fn align(&self) {
-        if !self.scroller.is_mapped() || self.building.borrow().is_some() {
+        if self.initial.get().is_none() && self.restore.get().is_none()
+            || !self.scroller.is_mapped()
+            || self.building.borrow().is_some()
+        {
             return;
         }
         let adj = self.scroller.hadjustment();
@@ -1316,37 +1398,45 @@ impl Inner {
             return;
         }
         let entries = self.entries.borrow();
-        // The measured content must include the final cell, not a provisional
-        // hidden-strip adjustment range. This is a layout certificate, not a sleep.
-        let Some(last) = entries
-            .iter()
-            .rev()
-            .find(|e| self.included(e))
-            .and_then(|e| e.widgets.as_ref())
-            .and_then(|w| w.button.compute_bounds(&self.items))
-        else {
+        let mut visible = entries.iter().filter(|entry| self.included(entry));
+        let Some(first) = visible.next() else {
             self.initial.set(None);
+            self.restore.set(None);
             return;
         };
-        if last.width() <= 0. || adj.upper() + 1. < f64::from(last.x() + last.width()) {
+        let last = visible.next_back();
+        let bounds = |entry: &Entry| entry.widgets.as_ref()?.button.compute_bounds(&self.items);
+        let (Some(first_bounds), Some(last_bounds)) =
+            (bounds(first), bounds(last.unwrap_or(first)))
+        else {
+            return;
+        };
+        // Reparented cells can retain the singleton catalog's allocations
+        // until GTK lays out the new row. Both endpoints must describe it.
+        if first_bounds.width() <= 0.
+            || last_bounds.width() <= 0.
+            || last.is_some() && (last_bounds.x() - first_bounds.x()).abs() < 1.
+            || adj.upper() + 1.
+                < f64::from(
+                    (first_bounds.x() + first_bounds.width())
+                        .max(last_bounds.x() + last_bounds.width()),
+                )
+        {
             return;
         }
-        if let Some(index) = self.initial.get() {
+        if let Some(alignment) = self.initial.get() {
             if let Some(bounds) = entries
                 .iter()
-                .find(|e| e.index.get() == index && self.included(e))
+                .find(|e| e.index.get() == alignment.index() && self.included(e))
                 .and_then(|e| e.widgets.as_ref())
                 .and_then(|w| w.button.compute_bounds(&self.items))
             {
-                let x = f64::from(bounds.x());
-                let right = x + f64::from(bounds.width());
-                let target = if x < adj.value() {
-                    x
-                } else if right > adj.value() + page {
-                    right - page
-                } else {
-                    adj.value()
-                };
+                let target = alignment.target(
+                    f64::from(bounds.x()),
+                    f64::from(bounds.width()),
+                    adj.value(),
+                    page,
+                );
                 self.initial.set(None);
                 drop(entries);
                 adj.set_value(target.clamp(adj.lower(), (adj.upper() - page).max(adj.lower())));

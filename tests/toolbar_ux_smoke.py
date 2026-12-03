@@ -13,9 +13,9 @@ from video_gpu.lifecycle import session, run, ROOT
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session',choices=['x11','sway'],required=True)
-    parser.add_argument('--development',choices=['open','info','minimap','layout','navigation','shortcuts','zoom-state','context-menu','slideshow-click','slideshow-effects','slideshow-shuffle','opening','reveal','open-latency','file-actions','undo','video-mouse','video-speed','video-loop','video-frame','comparison','multi-selection','compare-selected','batch-trash','batch-rename','batch-convert','strip-menus','sorting','clipboard','export-comparison','combined-undo','image-edit','recent','favorites','edit-shortcuts','all'])
+    parser.add_argument('--development',choices=['open','info','minimap','layout','navigation','shortcuts','zoom-state','context-menu','slideshow-click','slideshow-effects','slideshow-shuffle','opening','reveal','open-latency','file-actions','undo','video-mouse','video-speed','video-loop','video-frame','comparison','multi-selection','compare-selected','batch-trash','batch-rename','batch-convert','strip-menus','thumbnail-opening','strip-timeout','sorting','clipboard','export-comparison','combined-undo','image-edit','recent','favorites','edit-shortcuts','all'])
     args=parser.parse_args()
-    if args.development in ('video-mouse', 'undo', 'video-frame', 'comparison', 'multi-selection', 'compare-selected', 'batch-trash', 'batch-rename', 'batch-convert', 'strip-menus', 'sorting', 'clipboard', 'export-comparison', 'combined-undo', 'image-edit') and args.session != 'x11':
+    if args.development in ('video-mouse', 'undo', 'video-frame', 'comparison', 'multi-selection', 'compare-selected', 'batch-trash', 'batch-rename', 'batch-convert', 'strip-menus', 'strip-timeout', 'sorting', 'clipboard', 'export-comparison', 'combined-undo', 'image-edit') and args.session != 'x11':
         parser.error(f'{args.development} requires real X11 input from xdotool')
     if os.environ.get('PIVRA_TOOLBAR_PRIVATE_BUS')!='1':
         fixture_parent = None
@@ -53,7 +53,7 @@ def main():
                      else ['development-open-direct','development-open-chooser'] if args.development == 'open-latency'
                      else ['development-'+args.development] if args.development else ['toolbar-ux','toolbar-ux-restore'])
             for mode in modes:
-                if args.development in ('compare-selected', 'batch-trash', 'batch-rename', 'batch-convert', 'strip-menus', 'sorting', 'clipboard', 'export-comparison'):
+                if args.development in ('compare-selected', 'batch-trash', 'batch-rename', 'batch-convert', 'strip-menus', 'strip-timeout', 'sorting', 'clipboard', 'export-comparison'):
                     arguments = ['--development-multi-selection', '--check-'+args.development]
                 else:
                     arguments = ['--'+mode]
@@ -64,6 +64,11 @@ def main():
                                  dict(active, PIVRA_VIDEO_BACKEND='stock'), out, timeout=60)
                     if result['status'] != 'PASS':
                         return result['exit'] if result['exit'] > 0 else 1
+                if args.development == 'strip-timeout':
+                    restored = run(mode+'-restore', ['target/debug/examples/slideshow_probe', '--controlled',
+                                                     '--development-strip-timeout-restore', video], active, out, timeout=30)
+                    if restored['status'] != 'PASS':
+                        return restored['exit'] if restored['exit'] > 0 else 1
                 if args.development == 'open-latency':
                     import json
                     text=(out/(mode+'.log')).read_text()

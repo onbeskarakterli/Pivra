@@ -183,42 +183,7 @@ pub(super) fn request(
         && let Some(format) = original_format(&output.source)
         && let Some(key) = verified_key.clone().filter(|key| key.path == output.source)
     {
-        let dialog = adw::MessageDialog::new(
-            Some(window),
-            Some("Replace the Original Image?"),
-            Some("This saves your edits over the original file."),
-        );
-        dialog.add_responses(&[("cancel", "Cancel"), ("replace", "Replace Original")]);
-        dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
-        dialog.set_close_response("cancel");
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_destroy_with_parent(true);
-        let owner = window.downgrade();
-        let reply = std::cell::RefCell::new(Some((output, key, finished)));
-        dialog.connect_response(None, move |_, response| {
-            let Some((output, key, finished)) = reply.borrow_mut().take() else {
-                return;
-            };
-            let Some(window) = owner.upgrade().filter(|_| response == "replace") else {
-                finished(false);
-                return;
-            };
-            let Some(permit) = export::Permit::acquire() else {
-                notify.notify("Another image export is in progress");
-                finished(false);
-                return;
-            };
-            run(
-                &window,
-                output,
-                Destination::Original(key),
-                format,
-                permit,
-                notify.clone(),
-                finished,
-            );
-        });
-        dialog.present();
+        confirm_original(window, output, key, format, notify, finished, false);
         return;
     }
     if matches!(kind, Kind::Save | Kind::SaveAs) {
@@ -226,6 +191,72 @@ pub(super) fn request(
     } else {
         format_dialog(window, output, kind, notify, finished);
     }
+}
+
+fn confirm_original(
+    window: &adw::ApplicationWindow,
+    output: Output,
+    key: FileKey,
+    format: Format,
+    notify: Rc<Undo>,
+    finished: Finished,
+    save_as: bool,
+) {
+    let (heading, label) = if save_as {
+        ("Overwrite Original File?", "Overwrite")
+    } else {
+        ("Replace the Original Image?", "Replace Original")
+    };
+    let dialog = adw::MessageDialog::new(
+        Some(window),
+        Some(heading),
+        Some(
+            "This will replace the original image with the edited version. Image Undo cannot restore the previous file contents.",
+        ),
+    );
+    let path = gtk::Label::builder()
+        .label(output.source.to_string_lossy())
+        .selectable(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .max_width_chars(40)
+        .css_classes(["dim-label"])
+        .build();
+    dialog.set_extra_child(Some(&path));
+    dialog.add_responses(&[("cancel", "Cancel"), ("replace", label)]);
+    dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_destroy_with_parent(true);
+    let owner = window.downgrade();
+    let reply = std::cell::RefCell::new(Some((output, key, finished)));
+    dialog.connect_response(None, move |_, response| {
+        let Some((output, key, finished)) = reply.borrow_mut().take() else {
+            return;
+        };
+        let Some(window) = owner
+            .upgrade()
+            .filter(|window| window.is_visible() && response == "replace")
+        else {
+            finished(false);
+            return;
+        };
+        let Some(permit) = export::Permit::acquire() else {
+            notify.notify("Another image export is in progress");
+            finished(false);
+            return;
+        };
+        run(
+            &window,
+            output,
+            Destination::Original(key),
+            format,
+            permit,
+            notify.clone(),
+            finished,
+        );
+    });
+    dialog.present();
 }
 
 fn format_dialog(

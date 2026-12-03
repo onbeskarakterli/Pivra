@@ -285,6 +285,12 @@ pub fn write_replacing(
     )
 }
 
+pub fn can_replace_original(key: &FileKey) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(&key.path)
+        .is_ok_and(|metadata| key.matches_regular(&metadata, false) && metadata.nlink() == 1)
+}
+
 pub fn write_original(
     image: &gdk_pixbuf::Pixbuf,
     expected: &FileKey,
@@ -625,6 +631,27 @@ mod tests {
         assert!(write_original(&edited, &key, Format::Png, &token).is_err());
         assert_eq!(fs::read(&path).unwrap(), external);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn original_save_refuses_hard_links_and_symlinks() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("photo.png");
+        let alias = folder.path().join("alias.png");
+        let link = folder.path().join("link.png");
+        let image = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, 2, 4).unwrap();
+        let token = gio::Cancellable::new();
+        write(&image, &source, Format::Png, &token).unwrap();
+        let bytes = fs::read(&source).unwrap();
+        fs::hard_link(&source, &alias).unwrap();
+        std::os::unix::fs::symlink(&source, &link).unwrap();
+        for path in [&source, &alias, &link] {
+            let key = FileKey::read(path).unwrap();
+            assert!(!can_replace_original(&key));
+            assert!(write_original(&image, &key, Format::Png, &token).is_err());
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
     }
 
     #[test]

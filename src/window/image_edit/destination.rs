@@ -1,5 +1,6 @@
 //! Shared destination choice for new image files.
 use adw::prelude::*;
+use gtk::glib;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -23,22 +24,60 @@ impl Folder {
     }
 }
 
-pub(super) fn buttons(body: &gtk::Box) -> (gtk::Button, gtk::Button) {
-    // MessageDialog's stock response row is adaptive. Put both immediate
-    // destinations in the same vertical line above its native Cancel response.
+const ACTION_CSS: &str = "
+    .pivra-output-actions button.source { background-color: #1a5fb4; color: white; }
+    .pivra-output-actions button.choose { background-color: #f8d458; color: #201600; }
+    .pivra-output-actions button.cancel { background-color: #a51d2d; color: white; }
+    .pivra-output-actions button.source:hover { background-color: #1c71d8; }
+    .pivra-output-actions button.choose:hover { background-color: #ffe481; }
+    .pivra-output-actions button.cancel:hover { background-color: #c01c28; }
+    .pivra-output-actions button.source:active { background-color: #144985; }
+    .pivra-output-actions button.choose:active { background-color: #e8ba3e; }
+    .pivra-output-actions button.cancel:active { background-color: #861824; }
+    .pivra-output-actions button:disabled { opacity: 0.55; }
+";
+
+pub(super) fn buttons(dialog: &adw::MessageDialog, body: &gtk::Box) -> (gtk::Button, gtk::Button) {
+    thread_local! {
+        static STYLED: std::cell::RefCell<glib::WeakRef<gtk::gdk::Display>> = Default::default();
+    }
+    let display = body.display();
+    STYLED.with_borrow_mut(|styled| {
+        if styled.upgrade().as_ref() != Some(&display) {
+            let css = gtk::CssProvider::new();
+            css.load_from_string(ACTION_CSS);
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            styled.set(Some(&display));
+        }
+    });
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    actions.set_margin_top(6);
-    let source = gtk::Button::builder()
-        .label("Source Folder")
-        .name("output-source-folder")
-        .css_classes(["suggested-action"])
-        .build();
-    let choose = gtk::Button::builder()
-        .label("Choose Destination…")
-        .name("output-choose-folder")
-        .build();
-    actions.append(&source);
-    actions.append(&choose);
+    actions.set_homogeneous(true);
+    actions.add_css_class("pivra-output-actions");
+    let [source, choose, cancel] = [
+        ("Source Folder", "output-source-folder", "source"),
+        ("Choose Destination…", "output-choose-folder", "choose"),
+        ("Cancel", "output-cancel", "cancel"),
+    ]
+    .map(|(label, name, class)| {
+        let button = gtk::Button::builder()
+            .label(label)
+            .name(name)
+            .css_classes([class])
+            .build();
+        actions.append(&button);
+        button
+    });
+    dialog.set_close_response("cancel");
+    let owner = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(dialog) = owner.upgrade() {
+            dialog.close();
+        }
+    });
     body.append(&actions);
     (source, choose)
 }

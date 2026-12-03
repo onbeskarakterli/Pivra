@@ -136,9 +136,7 @@ JPEG and PNG are re-encoded in sRGB with orientation applied and embedded metada
     }
     let dialog = adw::MessageDialog::new(Some(window), Some(title), Some(&body));
     dialog.set_destroy_with_parent(true);
-    dialog.add_response("cancel", "Cancel");
-    dialog.set_close_response("cancel");
-    let (source, picker) = destination::buttons(&content);
+    let (source, picker) = destination::buttons(&dialog, &content);
     dialog.set_extra_child(Some(&content));
     let paths = Rc::new(std::cell::RefCell::new(Some(paths)));
     let select = {

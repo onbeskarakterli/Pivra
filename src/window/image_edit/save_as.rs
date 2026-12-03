@@ -1,11 +1,13 @@
 //! Save a dirty image under a new filename in its verified original format.
 use super::super::destination::{self, Folder};
-use super::{Destination, Finished, Format, Output, Undo, export, run};
+use super::{Destination, Finished, Format, Output, Undo, confirm_original, export, run};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use pivra::image_cache::FileKey;
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
+    fs, io,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -25,8 +27,6 @@ pub(super) fn show(
     let dialog = adw::MessageDialog::new(Some(window), Some("Save As"), None);
     dialog.set_destroy_with_parent(true);
     dialog.set_modal(true);
-    dialog.add_response("cancel", "Cancel");
-    dialog.set_close_response("cancel");
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let name = gtk::Entry::new();
@@ -52,16 +52,16 @@ pub(super) fn show(
     body.append(&name);
     body.append(&info);
     body.append(&warning);
-    let (here, elsewhere) = destination::buttons(&body);
+    let (here, elsewhere) = destination::buttons(&dialog, &body);
     dialog.set_extra_child(Some(&body));
 
-    let format = Rc::new(Cell::new(None::<Format>));
+    let verified = Rc::new(RefCell::new(None::<(FileKey, Format, bool)>));
     let refresh = {
         let here = here.downgrade();
         let elsewhere = elsewhere.downgrade();
         let warning = warning.downgrade();
         let source = source_path.clone();
-        let format = format.clone();
+        let verified = verified.clone();
         move |field: &gtk::Entry| {
             let (Some(here), Some(elsewhere), Some(warning)) =
                 (here.upgrade(), elsewhere.upgrade(), warning.upgrade())
@@ -71,18 +71,29 @@ pub(super) fn show(
             let text = field.text();
             let validated = valid_name(&source, &text);
             let same = validated.is_some_and(|filename| filename.file_name() == source.file_name());
-            let known = format.get().is_some();
+            let verified = verified.borrow();
+            let known = verified.is_some();
+            let replaceable = verified
+                .as_ref()
+                .is_some_and(|(_, _, replaceable)| *replaceable);
+            here.set_label(if same {
+                "Source Folder / Overwrite"
+            } else {
+                "Source Folder"
+            });
             let error = if validated.is_none() {
                 "Enter a valid filename with the original extension."
+            } else if same && known && !replaceable {
+                "The original cannot safely be replaced. Choose a different filename or folder."
             } else if same {
-                "Use a different filename in Source Folder, or choose another folder."
+                "This filename would replace the original in its source folder and requires confirmation."
             } else {
                 ""
             };
             warning.set_label(error);
             warning.set_visible(!error.is_empty());
             elsewhere.set_sensitive(known && validated.is_some());
-            here.set_sensitive(known && validated.is_some() && !same);
+            here.set_sensitive(known && validated.is_some() && (!same || replaceable));
         }
     };
     refresh(&name);
@@ -101,13 +112,13 @@ pub(super) fn show(
         let dialog = dialog.downgrade();
         let owner = window.downgrade();
         let source = source_path.clone();
-        let format = format.clone();
+        let verified = verified.clone();
         move |in_source: bool| {
-            let (Some(field), Some(dialog), Some(window), Some(format)) = (
+            let (Some(field), Some(dialog), Some(window), Some((key, format, replaceable))) = (
                 field.upgrade(),
                 dialog.upgrade(),
                 owner.upgrade(),
-                format.get(),
+                verified.borrow().clone(),
             ) else {
                 return;
             };
@@ -115,7 +126,8 @@ pub(super) fn show(
             let Some(name) = valid_name(&source, &text) else {
                 return;
             };
-            if in_source && name.file_name() == source.file_name() {
+            let same_name = name.file_name() == source.file_name();
+            if in_source && same_name && !replaceable {
                 return;
             }
             let Some((output, finished)) = request.borrow_mut().take() else {
@@ -123,7 +135,9 @@ pub(super) fn show(
             };
             let name = name.to_owned();
             dialog.close();
-            if in_source {
+            if in_source && same_name {
+                confirm_original(&window, output, key, format, notify.clone(), finished, true);
+            } else if in_source {
                 match Folder::Source.for_source(&output.source) {
                     Ok(directory) => {
                         let target = directory.join(name);
@@ -135,7 +149,14 @@ pub(super) fn show(
                     }
                 }
             } else {
-                pick(&window, output, name, format, notify.clone(), finished);
+                pick(
+                    &window,
+                    output,
+                    name,
+                    (key, format),
+                    notify.clone(),
+                    finished,
+                );
             }
         }
     };
@@ -151,10 +172,13 @@ pub(super) fn show(
     name.select_region(0, stem.chars().count() as i32);
 
     let source = source_path.clone();
-    let job = gio::spawn_blocking(move || {
-        key.filter(|key| key.path == source)
-            .ok_or_else(|| std::io::Error::other("The original file identity is unavailable"))
-            .and_then(|key| Format::inspect_original(&key))
+    let job = gio::spawn_blocking(move || -> io::Result<_> {
+        let key = key
+            .filter(|key| key.path == source)
+            .ok_or_else(|| io::Error::other("The original file identity is unavailable"))?;
+        let format = Format::inspect_original(&key)?;
+        let replaceable = export::can_replace_original(&key);
+        Ok(format.map(|format| (key, format, replaceable)))
     });
     let field = name.downgrade();
     let info = info.downgrade();
@@ -162,9 +186,9 @@ pub(super) fn show(
         let result = job.await;
         let (Some(field), Some(info)) = (field.upgrade(), info.upgrade()) else { return };
         match result {
-            Ok(Ok(Some(detected))) => {
-                format.set(Some(detected));
-                info.set_text(&format!("File format: {}", detected.display_name()));
+            Ok(Ok(Some(result))) => {
+                info.set_text(&format!("File format: {}", result.1.display_name()));
+                verified.replace(Some(result));
             }
             Ok(Ok(None)) => info.set_text(
                 "Saving in the original format is unsupported. Convert Image can create a PNG or JPEG."
@@ -185,7 +209,7 @@ fn pick(
     window: &adw::ApplicationWindow,
     output: Output,
     name: PathBuf,
-    format: Format,
+    original: (FileKey, Format),
     notify: Rc<Undo>,
     finished: Finished,
 ) {
@@ -206,15 +230,41 @@ fn pick(
             finished(false);
             return;
         };
-        write(
-            &window,
-            output,
-            directory.join(name),
-            format,
-            notify,
-            finished,
-        );
+        let (key, format) = original;
+        let target = directory.join(name);
+        if target.file_name() != output.source.file_name() {
+            write(&window, output, target, format, notify, finished);
+            return;
+        }
+        let source = output.source.clone();
+        let owner = window.downgrade();
+        let job = gio::spawn_blocking(move || same_folder(&source, &directory));
+        glib::MainContext::default().spawn_local(async move {
+            let comparison = job.await;
+            let Some(window) = owner.upgrade().filter(|window| window.is_visible()) else {
+                finished(false);
+                return;
+            };
+            match comparison {
+                Ok(Ok(true)) => {
+                    confirm_original(&window, output, key, format, notify, finished, true)
+                }
+                Ok(Ok(false)) => write(&window, output, target, format, notify, finished),
+                _ => {
+                    notify.notify("Could not verify the destination folder");
+                    finished(false);
+                }
+            }
+        });
     });
+}
+
+fn same_folder(source: &Path, destination: &Path) -> io::Result<bool> {
+    let source = fs::metadata(Folder::Source.for_source(source)?)?;
+    let destination = fs::metadata(destination)?;
+    Ok(source.is_dir()
+        && destination.is_dir()
+        && (source.dev(), source.ino()) == (destination.dev(), destination.ino()))
 }
 
 fn write(
@@ -244,6 +294,22 @@ fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_aliases_resolve_to_the_same_source_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let other = dir.path().join("other");
+        let alias = dir.path().join("alias");
+        fs::create_dir(&real).unwrap();
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let source = real.join("photo.png");
+        assert!(same_folder(&source, &real).unwrap());
+        assert!(same_folder(&source, &alias).unwrap());
+        assert!(!same_folder(&source, &other).unwrap());
+        assert!(same_folder(&source, &dir.path().join("missing")).is_err());
+    }
+
     #[test]
     fn edited_filename_requires_original_extension_and_a_single_basename() {
         let source = Path::new("/photos/original.jpeg");

@@ -5,7 +5,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
@@ -40,6 +40,11 @@ pub(super) fn publish(
         return Err(io::Error::other(changed));
     }
     if original {
+        if metadata.nlink() != 1 {
+            return Err(io::Error::other(
+                "The original has other hard links. Use a new filename.",
+            ));
+        }
         let mut signature = [0; 8];
         let count = source.read(&mut signature)?;
         if !format.matches_signature(&signature[..count]) {
@@ -53,17 +58,19 @@ pub(super) fn publish(
     ))?;
     output.sync_all()?;
     cancelled(cancel)?;
-    if !expected.matches_regular(&fs::symlink_metadata(&source_path)?, false) {
+    let current = fs::symlink_metadata(&source_path)?;
+    if !expected.matches_regular(&current, false) || original && current.nlink() != 1 {
         return Err(io::Error::other(changed));
     }
 
     // Linux lacks an identity-conditional rename. Move the entry aside, check
     // what was moved, then publish only if the name is still free.
-    let original = OsStr::new("original");
-    move_no_replace(directory, name, staged, original)?;
+    let prior = OsStr::new("original");
+    move_no_replace(directory, name, staged, prior)?;
     temporary.keep_original = true;
-    let verified = fs::symlink_metadata(temporary.path.join(original))
-        .is_ok_and(|displaced| expected.matches_regular(&displaced, true));
+    let verified = fs::symlink_metadata(temporary.path.join(prior)).is_ok_and(|displaced| {
+        expected.matches_regular(&displaced, true) && (!original || displaced.nlink() == 1)
+    });
     let commit = if verified {
         cancelled(cancel)
             .and_then(|_| move_no_replace(staged, OsStr::new("image"), directory, name))
@@ -76,7 +83,7 @@ pub(super) fn publish(
             Ok(())
         }
         Err(error) => {
-            if move_no_replace(staged, original, directory, name).is_ok() {
+            if move_no_replace(staged, prior, directory, name).is_ok() {
                 temporary.keep_original = false;
                 return Err(error);
             }
@@ -90,7 +97,7 @@ pub(super) fn publish(
                 });
             Err(io::Error::other(format!(
                 "{error} · The prior file is preserved at {}",
-                recovery.join(original).display()
+                recovery.join(prior).display()
             )))
         }
     }

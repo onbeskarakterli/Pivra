@@ -1,31 +1,103 @@
-//! Thumbnail selection conversion with one secure decode and one encoder at a time.
-
-use super::super::{ImageView, batch_operations::within_batch_limit, undo::Undo};
+//! Thumbnail batch coordination with one secure decode and encoder at a time.
+use super::super::{
+    ImageView,
+    batch_operations::{MAX_BATCH_FILES, within_batch_limit},
+    slideshow,
+    undo::Undo,
+};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use pivra::image_edit::{
-    Edit,
-    export::{self, Format, Size},
-};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use pivra::image_edit::{Operation as Transform, export};
+use std::{path::PathBuf, rc::Rc};
+
+#[path = "batch/options.rs"]
+mod options;
+#[path = "batch/processing.rs"]
+mod processing;
+
+use options::Controls;
+use processing::{Operation, Options, Outcome, Resize};
 
 pub(super) const ACTION: &str = "convert-selected-images";
+pub(super) const RESIZE: &str = "resize-selected-images";
+pub(super) const ROTATE: &str = "rotate-selected-images";
+pub(super) const FLIP: &str = "flip-selected-images";
+pub(super) const SANITIZE: &str = "sanitize-selected-images";
+
+pub(super) const ROTATIONS: &[(&str, &str)] = &[
+    ("batch-clockwise", "Rotate Clockwise"),
+    ("batch-counterclockwise", "Rotate Counterclockwise"),
+    ("batch-half-turn", "Rotate 180°"),
+];
+pub(super) const FLIPS: &[(&str, &str)] = &[
+    ("batch-horizontal", "Flip Horizontally"),
+    ("batch-vertical", "Flip Vertically"),
+];
+
+fn operation(action: &str, target: Option<&str>) -> Option<(Operation, &'static str)> {
+    Some(match (action, target) {
+        (ACTION, None) => (Operation::Convert(100.), "Batch Convert"),
+        (RESIZE, None) => (Operation::Resize(Resize::Percent(100.)), "Batch Resize"),
+        (ROTATE, Some("batch-clockwise")) => (Operation::Rotate(1), ROTATIONS[0].1),
+        (ROTATE, Some("batch-counterclockwise")) => (Operation::Rotate(3), ROTATIONS[1].1),
+        (ROTATE, Some("batch-half-turn")) => (Operation::Rotate(2), ROTATIONS[2].1),
+        (FLIP, Some("batch-horizontal")) => (Operation::Flip(Transform::Horizontal), FLIPS[0].1),
+        (FLIP, Some("batch-vertical")) => (Operation::Flip(Transform::Vertical), FLIPS[1].1),
+        (SANITIZE, None) => (Operation::Sanitize, "Remove Metadata"),
+        _ => return None,
+    })
+}
 
 pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &Rc<Undo>) {
-    let action = gio::SimpleAction::new(ACTION, None);
-    let weak_action = action.downgrade();
+    for name in [ACTION, RESIZE, ROTATE, FLIP, SANITIZE] {
+        let parameter = matches!(name, ROTATE | FLIP).then_some(glib::VariantTy::STRING);
+        let action = gio::SimpleAction::new(name, parameter);
+        action.set_enabled(false);
+        let owner = window.downgrade();
+        let selection = view.clone();
+        let notify = undo.clone();
+        action.connect_activate(move |_, target| {
+            let Some((operation, title)) = operation(name, target.and_then(glib::Variant::str))
+            else {
+                return;
+            };
+            let Some(window) = owner.upgrade() else {
+                return;
+            };
+            let paths = selection.marked_thumbnails();
+            if paths.len() > 1 && within_batch_limit(&notify, paths.len()) {
+                configure(&window, paths, operation, title, notify.clone());
+            }
+        });
+        window.add_action(&action);
+    }
+
     let owner = window.downgrade();
     let selection = view.clone();
     let update = move || {
-        if let (Some(action), Some(window)) = (weak_action.upgrade(), owner.upgrade()) {
-            let paths = selection.marked_thumbnails();
-            let eligible = paths.iter().filter(|path| possible_still(path)).count();
-            let available = !super::super::slideshow::active(&window) && paths.len() <= 128;
-            action.set_enabled(available && paths.len() > 1 && eligible != 0);
+        let Some(window) = owner.upgrade() else {
+            return;
+        };
+        let paths = selection.marked_thumbnails();
+        let available = (2..=MAX_BATCH_FILES).contains(&paths.len()) && !slideshow::active(&window);
+        let still = available
+            && paths
+                .iter()
+                .any(|path| super::super::compare_view::candidate(path));
+        let metadata = available && paths.iter().any(|path| Operation::Sanitize.candidate(path));
+        for (name, enabled) in [
+            (ACTION, still),
+            (RESIZE, still),
+            (ROTATE, still),
+            (FLIP, still),
+            (SANITIZE, metadata),
+        ] {
+            if let Some(action) = window
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                action.set_enabled(enabled);
+            }
         }
     };
     for name in ["clear-thumbnail-selection", "slideshow"] {
@@ -35,109 +107,49 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         }
     }
     update();
+}
+
+fn configure(
+    window: &adw::ApplicationWindow,
+    paths: Vec<PathBuf>,
+    operation: Operation,
+    title: &str,
+    notify: Rc<Undo>,
+) {
+    let mut candidates = paths.iter().filter(|path| operation.candidate(path));
+    let Some(example) = candidates.next() else {
+        return;
+    };
+    let controls = Controls::new(operation, example.clone());
+    let eligible = candidates.count() + 1;
+    let mut body = format!(
+        "{eligible} supported file types out of {} selected. Unsupported and animated media are skipped.",
+        paths.len()
+    );
+    if matches!(operation, Operation::Sanitize) {
+        body.push_str("
+
+JPEG and PNG are re-encoded in sRGB with orientation applied and embedded metadata omitted. JPEG output is lossy. Filenames, visible image content and sidecar files are outside this operation.");
+    }
+    let dialog = adw::MessageDialog::new(Some(window), Some(title), Some(&body));
+    dialog.set_destroy_with_parent(true);
+    dialog.add_responses(&[("cancel", "Cancel"), ("continue", "Choose Destination…")]);
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
+    dialog.set_extra_child(Some(&controls.content));
+    let paths = std::cell::RefCell::new(Some(paths));
     let owner = window.downgrade();
-    let view = view.clone();
-    let undo = undo.clone();
-    action.connect_activate(move |_, _| {
-        let Some(window) = owner.upgrade() else {
+    dialog.connect_response(None, move |_, response| {
+        let Some(paths) = paths.borrow_mut().take() else {
             return;
         };
-        let paths = view.marked_thumbnails();
-        if paths.is_empty() || !within_batch_limit(&undo, paths.len()) {
-            return;
+        if response == "continue"
+            && let Some(window) = owner.upgrade()
+        {
+            choose(&window, paths, controls.options(), notify.clone());
         }
-        let dialog = adw::MessageDialog::new(
-            Some(&window),
-            Some("Batch Convert"),
-            Some(&format!(
-                "{} marked files. Unsupported and animated media are skipped.",
-                paths.len()
-            )),
-        );
-        dialog.set_destroy_with_parent(true);
-        dialog.add_responses(&[("cancel", "Cancel"), ("continue", "Choose Destination…")]);
-        dialog.set_close_response("cancel");
-        dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
-        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let format = gtk::DropDown::from_strings(&["PNG (lossless)", "JPEG"]);
-        let quality = gtk::SpinButton::with_range(1., 100., 1.);
-        quality.set_value(90.);
-        let scale = gtk::SpinButton::with_range(1., 3200., 1.);
-        scale.set_value(100.);
-        let collision = gtk::DropDown::from_strings(&["Skip Existing", "Keep Both"]);
-        let preview = gtk::Label::new(None);
-        preview.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let example = paths[0].clone();
-        let label = preview.clone();
-        let quality_control = quality.clone();
-        let update = move |format: &gtk::DropDown| {
-            let jpeg = format.selected() == 1;
-            let format = if jpeg { Format::Jpeg(90) } else { Format::Png };
-            label.set_text(&format!(
-                "Example output · {}",
-                output(&example, format).display()
-            ));
-            quality_control.set_sensitive(jpeg);
-        };
-        update(&format);
-        format.connect_selected_notify(update);
-        for (text, chooser) in [
-            ("Format", format.upcast_ref::<gtk::Widget>()),
-            ("JPEG quality (white background)", quality.upcast_ref()),
-            ("Scale (%)", scale.upcast_ref()),
-            ("Filename conflicts", collision.upcast_ref()),
-        ] {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            let label = gtk::Label::new(Some(text));
-            label.set_hexpand(true);
-            label.set_xalign(0.);
-            row.append(&label);
-            row.append(chooser);
-            box_.append(&row);
-        }
-        box_.append(&preview);
-        dialog.set_extra_child(Some(&box_));
-        let paths = std::cell::RefCell::new(Some(paths));
-        let owner = window.downgrade();
-        let notify = undo.clone();
-        dialog.connect_response(None, move |_, response| {
-            let Some(paths) = paths.borrow_mut().take() else {
-                return;
-            };
-            if response == "continue"
-                && let Some(window) = owner.upgrade()
-            {
-                let options = Options {
-                    format: if format.selected() == 1 {
-                        Format::Jpeg(quality.value_as_int() as u8)
-                    } else {
-                        Format::Png
-                    },
-                    percent: scale.value(),
-                    keep_both: collision.selected() == 1,
-                };
-                choose(&window, paths, options, notify.clone());
-            }
-        });
-        dialog.present();
     });
-    window.add_action(&action);
-}
-
-fn possible_still(path: &Path) -> bool {
-    pivra::discovery::supported_photo(path)
-        && !path.extension().is_some_and(|ext| {
-            ["gif", "apng", "dng"]
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-        })
-}
-
-#[derive(Clone, Copy)]
-struct Options {
-    format: Format,
-    percent: f64,
-    keep_both: bool,
+    dialog.present();
 }
 
 fn choose(
@@ -151,7 +163,7 @@ fn choose(
         return;
     };
     let dialog = gtk::FileDialog::builder()
-        .title("Choose Conversion Destination")
+        .title("Choose Image Output Destination")
         .modal(true)
         .build();
     let owner = window.downgrade();
@@ -165,7 +177,7 @@ fn choose(
             notify.notify("Choose a local destination folder");
             return;
         };
-        let dialog = adw::MessageDialog::new(Some(&window), Some("Converting images…"), None);
+        let dialog = adw::MessageDialog::new(Some(&window), Some("Processing images…"), None);
         dialog.set_destroy_with_parent(true);
         dialog.add_response("cancel", "Cancel");
         dialog.set_close_response("cancel");
@@ -177,120 +189,92 @@ fn choose(
             stop.cancel();
             glib::Propagation::Proceed
         });
+        let stop = cancel.clone();
+        let destroy = window.connect_destroy(move |_| stop.cancel());
         let hold = window.application().map(|app| app.hold());
         let owner = window.downgrade();
         dialog.present();
         glib::MainContext::default().spawn_local(async move {
             let (_permit, _hold) = (permit, hold);
             let total = paths.len();
-            let (mut done, mut skipped, mut failed) = (0, 0, 0);
-            let mut first_error = None;
+            let (mut done, mut unsupported, mut existing) = (0, 0, 0);
+            let mut failed = Vec::new();
             for (index, path) in paths.into_iter().enumerate() {
                 if cancel.is_cancelled() {
                     break;
                 }
                 dialog.set_body(&format!("File {} of {total}", index + 1));
+                let filename = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 let directory = directory.clone();
-                let cancel = cancel.clone();
                 let worker_cancel = cancel.clone();
                 let job = gio::spawn_blocking(move || {
-                    convert(&path, &directory, options, &worker_cancel)
+                    processing::process(&path, &directory, options, &worker_cancel)
                 });
                 match job.await {
-                    Ok(Ok(Some(()))) => done += 1,
+                    Ok(Ok(Outcome::Written)) => done += 1,
+                    Ok(Ok(Outcome::Unsupported)) => unsupported += 1,
+                    Ok(Ok(Outcome::Existing)) => existing += 1,
                     _ if cancel.is_cancelled() => break,
-                    Ok(Ok(None)) => skipped += 1,
-                    Ok(Err(error)) => {
-                        failed += 1;
-                        first_error.get_or_insert_with(|| error.to_string());
-                    }
-                    Err(_) => {
-                        failed += 1;
-                        first_error.get_or_insert_with(|| "File worker failed".into());
-                    }
+                    Ok(Err(error)) => failed.push(format!("{filename} — {error}")),
+                    Err(_) => failed.push(format!("{filename} — File worker failed")),
                 }
             }
-            if let Some(window) = owner.upgrade() {
+            let window = owner.upgrade();
+            if let Some(window) = window.as_ref() {
                 window.disconnect(close);
+                window.disconnect(destroy);
             }
-            let cancelled = cancel.is_cancelled();
+            let skipped = unsupported + existing;
+            let cancelled = total - done - skipped - failed.len();
             dialog.close();
-            let result = if cancelled { " · Cancelled" } else { "" };
-            let error = first_error
-                .map(|error| format!(" · {error}"))
-                .unwrap_or_default();
-            notify.notify(&format!(
-                "{done} converted · {skipped} skipped · {failed} failed{result}{error}"
-            ));
+            let mut result = format!(
+                "{done} {} · {skipped} skipped · {} failed",
+                options.operation.suffix().replace('-', " "),
+                failed.len()
+            );
+            if skipped != 0 {
+                result.push_str(&format!(
+                    " · {unsupported} unsupported, {existing} already exist"
+                ));
+            }
+            if cancelled != 0 {
+                result.push_str(&format!(" · {cancelled} cancelled"));
+            }
+            if let Some(window) = window.filter(|window| window.is_visible()) {
+                notify.notify(&result);
+                if !failed.is_empty() {
+                    show_errors(&window, &result, &failed);
+                }
+            }
         });
     });
 }
 
-fn output(source: &Path, format: Format) -> PathBuf {
-    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    let stem: String = stem.chars().take(48).collect();
-    PathBuf::from(format!("{stem}-converted.{}", format.extension()))
-}
-
-fn convert(
-    source: &Path,
-    directory: &Path,
-    options: Options,
-    cancel: &gio::Cancellable,
-) -> io::Result<Option<()>> {
-    if !possible_still(source) || crate::image_view::animated_source(source) {
-        return Ok(None);
-    }
-    let context = glib::MainContext::new();
-    let frame = context
-        .with_thread_default(|| context.block_on(crate::image_loader::load(source, cancel)))
-        .map_err(io::Error::other)?
-        .map_err(io::Error::other)?;
-    if frame.delay().is_some() {
-        return Ok(None);
-    }
-    let texture = frame.texture();
-    drop(frame);
-    let size = Size(texture.width(), texture.height()).scale(options.percent);
-    let image = export::pixels(&texture, Edit::default(), size, cancel)?;
-    match export::write_with_policy(
-        &image,
-        &directory.join(output(source, options.format)),
-        options.format,
-        options.keep_both,
-        cancel,
-    ) {
-        Ok(()) => Ok(Some(())),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unsupported_media_skips_before_decoding_and_names_are_distinct() {
-        let dir = tempfile::tempdir().unwrap();
-        let options = Options {
-            format: Format::Jpeg(90),
-            percent: 65.,
-            keep_both: false,
-        };
-        for filename in ["video.mp4", "unknown.txt", "animation.gif"] {
-            let path = dir.path().join(filename);
-            std::fs::write(&path, b"controlled animation or unsupported source").unwrap();
-            assert!(
-                convert(&path, dir.path(), options, &gio::Cancellable::new())
-                    .unwrap()
-                    .is_none()
-            );
-        }
-        assert_eq!(
-            output(Path::new("Fotoğraf.png"), options.format),
-            Path::new("Fotoğraf-converted.jpg")
-        );
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
-    }
+fn show_errors(window: &adw::ApplicationWindow, summary: &str, errors: &[String]) {
+    let dialog = adw::MessageDialog::new(
+        Some(window),
+        Some("Image Processing Results"),
+        Some(summary),
+    );
+    dialog.set_destroy_with_parent(true);
+    dialog.add_response("close", "Close");
+    dialog.set_close_response("close");
+    let details = gtk::Label::builder()
+        .label(errors.join("\n"))
+        .xalign(0.)
+        .wrap(true)
+        .selectable(true)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .min_content_height(100)
+        .max_content_height(220)
+        .propagate_natural_height(true)
+        .child(&details)
+        .build();
+    dialog.set_extra_child(Some(&scroll));
+    dialog.present();
 }

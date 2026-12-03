@@ -1924,7 +1924,27 @@ pub(super) fn multi_selection(app: &adw::Application) {
         wait("comparison restores the same marked photos", || {
             !comparison.is_mapped() && compare.is_enabled()
         });
+        click(3, &[]);
+        wait("three stills are marked", || count.text() == "3 selected");
+        assert!(!compare.is_enabled());
+        click(3, &[]);
+        click(2, &[]);
         click(1, &[]);
+        wait("exactly one photo and one video are marked", || {
+            count.text() == "2 selected"
+        });
+        assert!(!compare.is_enabled());
+        actions.popup();
+        wait("incompatible pair menu is open", || popup.is_mapped());
+        assert!(
+            !find(&popup, "context-action-compare-selected-images")
+                .is_some_and(|row| row.is_mapped())
+        );
+        popup.popdown();
+        wait("incompatible pair menu dismissed", || {
+            !popup.is_mapped() && window.is_active()
+        });
+        click(2, &[]);
         wait("a mixed selection is marked", || {
             count.text() == "3 selected"
         });
@@ -1942,6 +1962,113 @@ pub(super) fn multi_selection(app: &adw::Application) {
         sort.activate(Some(&"name-asc".to_variant()));
         filter.set_selected(0);
         assert_eq!(count.text(), "3 selected");
+        let button = |popover: &gtk::Popover, name: &str| {
+            find(popover, name)
+                .unwrap_or_else(|| panic!("missing menu row {name}"))
+                .downcast::<gtk::Button>()
+                .unwrap()
+        };
+        let open_actions = || {
+            actions.popup();
+            wait("blue checkmark menu mapped", || popup.is_mapped());
+        };
+        open_actions();
+        button(&popup, "context-action-copy-selected-paths").emit_clicked();
+        let copied = glib::MainContext::default()
+            .block_on(window.clipboard().read_text_future())
+            .unwrap()
+            .unwrap();
+        let expected = ["1.png", "2.mp4", "3-photo.png"]
+            .map(|name| folder.path().join(name).to_str().unwrap().to_owned())
+            .join("\n");
+        assert_eq!(copied, expected);
+        for (root, submenu, target, heading) in [
+            (
+                "batch-rotate-submenu-button",
+                "batch-rotate-submenu",
+                "context-action-batch-half-turn",
+                "Rotate 180°",
+            ),
+            (
+                "batch-flip-submenu-button",
+                "batch-flip-submenu",
+                "context-action-batch-vertical",
+                "Flip Vertically",
+            ),
+        ] {
+            open_actions();
+            let parent = button(&popup, root);
+            let motion = parent
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .filter_map(Result::ok)
+                .find_map(|controller| controller.downcast::<gtk::EventControllerMotion>().ok())
+                .unwrap();
+            motion.emit_by_name::<()>("enter", &[&5f64, &5f64]);
+            let child = find(&popup, submenu)
+                .unwrap()
+                .downcast::<gtk::Popover>()
+                .unwrap();
+            wait("selection submenu cascades and root stays mapped", || {
+                popup.is_mapped() && child.is_mapped()
+            });
+            button(&child, target).emit_clicked();
+            wait("transformation dialog opened from cascade", || {
+                chooser(&window).is_some()
+            });
+            let dialog = chooser(&window)
+                .and_downcast::<adw::MessageDialog>()
+                .unwrap();
+            assert_eq!(dialog.heading().as_deref(), Some(heading));
+            assert!(
+                dialog
+                    .body()
+                    .contains("2 supported file types out of 3 selected")
+            );
+            dialog.response("cancel");
+            dialog.close();
+            wait("return to viewer after cancelling transformation", || {
+                window.is_active()
+            });
+        }
+        for (name, heading) in [
+            ("context-action-resize-selected-images", "Batch Resize"),
+            ("context-action-sanitize-selected-images", "Remove Metadata"),
+        ] {
+            open_actions();
+            button(&popup, name).emit_clicked();
+            wait("selection action opens options", || {
+                chooser(&window).is_some()
+            });
+            let dialog = chooser(&window)
+                .and_downcast::<adw::MessageDialog>()
+                .unwrap();
+            assert_eq!(dialog.heading().as_deref(), Some(heading));
+            if heading == "Batch Resize" {
+                let mode = widgets(dialog.upcast_ref())
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::DropDown>().ok())
+                    .nth(1)
+                    .unwrap();
+                mode.set_selected(1);
+                assert!(widgets(dialog.upcast_ref()).into_iter().any(|widget| {
+                    widget
+                        .downcast_ref::<gtk::CheckButton>()
+                        .is_some_and(|check| {
+                            check.label().as_deref() == Some("Preserve Aspect Ratio")
+                                && check.is_active()
+                                && check.is_visible()
+                        })
+                }));
+            } else {
+                assert!(dialog.body().contains("re-encoded in sRGB"));
+            }
+            dialog.response("cancel");
+            dialog.close();
+            wait("return to viewer after cancelling options", || {
+                window.is_active()
+            });
+        }
         let output = tempfile::tempdir().unwrap();
         let existing = output.path().join("1-converted.png");
         std::fs::write(&existing, b"existing output").unwrap();
@@ -2075,7 +2202,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
         }
         window.close();
         eprintln!(
-            "PASS mixed thumbnail Batch Convert menu, cancel, Keep Both, PNG dimensions, source preservation and skipped video (controlled decode)"
+            "PASS unified thumbnail menus, ordered clipboard paths, Compare, Resize/Rotate/Flip/Remove Metadata dialogs, Batch Convert outputs, cancel, Keep Both and skipped video (controlled decode)"
         );
         return;
     }

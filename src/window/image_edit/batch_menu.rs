@@ -3,6 +3,7 @@ use super::super::{
     ImageView,
     context_menu::{self, rows, submenu::Menus},
 };
+use super::batch;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::rc::Rc;
@@ -46,14 +47,47 @@ fn populate(menu: &gtk::Popover, window: &adw::ApplicationWindow, menus: &Rc<Men
         content.append(&row);
     };
     separator();
+    let compare = super::super::compare_view::SELECTED;
+    if count == 2
+        && let Some(action) = window.lookup_action(compare)
+    {
+        let row = rows::action(window, menus, "Compare Images", compare, None, true);
+        action
+            .bind_property("enabled", &row, "visible")
+            .sync_create()
+            .build();
+        content.append(&row);
+    }
     let photos = [
-        ("Compare Images", super::super::compare_view::SELECTED),
-        ("Batch Convert…", super::batch::ACTION),
+        ("Batch Convert…", batch::ACTION),
+        ("Batch Resize…", batch::RESIZE),
     ];
     let mut image_actions = false;
     for (title, name) in photos {
         if enabled(name) {
             add(title, name);
+            image_actions = true;
+        }
+    }
+    for (title, id, action, options) in [
+        (
+            "Batch Rotate",
+            "batch-rotate",
+            batch::ROTATE,
+            batch::ROTATIONS,
+        ),
+        ("Batch Flip", "batch-flip", batch::FLIP, batch::FLIPS),
+    ] {
+        if enabled(action) {
+            context_menu::add_submenu(
+                &content,
+                window,
+                menus,
+                title,
+                id,
+                action,
+                options.iter().copied(),
+            );
             image_actions = true;
         }
     }
@@ -66,8 +100,9 @@ fn populate(menu: &gtk::Popover, window: &adw::ApplicationWindow, menus: &Rc<Men
         ("Move To…", "move-to"),
         ("Copy Files", "copy-files"),
         ("Copy Paths", super::super::clipboard::PATHS),
+        ("Remove Metadata…", batch::SANITIZE),
     ] {
-        if (name != "batch-rename" || count > 1) && enabled(name) {
+        if enabled(name) {
             add(title, name);
         }
     }

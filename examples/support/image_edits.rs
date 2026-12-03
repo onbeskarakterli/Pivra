@@ -323,14 +323,9 @@ pub(super) fn run_recents(app: &adw::Application) {
     });
     let section = widgets(second.upcast_ref())
         .into_iter()
-        .find_map(|widget| {
-            widget
-                .downcast::<adw::Clamp>()
-                .ok()
-                .filter(|widget| widget.widget_name() == "recent-media")
-        })
+        .find(|widget| widget.widget_name() == "recent-media")
         .unwrap();
-    assert!(section.child().unwrap().width() <= 480);
+    assert!(section.width() <= 480);
     let recent = buttons()
         .into_iter()
         .find(|b| b.widget_name() == "open-recent-media")
@@ -384,7 +379,7 @@ pub(super) fn run_recents(app: &adw::Application) {
         .unwrap();
     wait(
         "recording preference is still mapped with an empty list",
-        || toggle.is_mapped() && !widget("recent-history-heading").get_visible(),
+        || toggle.is_mapped() && !widget("recent-history-heading").is_mapped(),
     );
     assert!(toggle.is_active());
     assert!(toggle.activate());
@@ -392,7 +387,7 @@ pub(super) fn run_recents(app: &adw::Application) {
         std::fs::read_to_string(&history).is_ok_and(|text| text.trim() == "disabled")
     });
     record.activate(Some(&"file:///tmp/pivra-disabled.png".to_variant()));
-    assert!(!widget("recent-history-heading").get_visible());
+    assert!(!widget("recent-history-heading").is_mapped());
     assert!(toggle.activate());
     wait("recording can be re-enabled from the empty state", || {
         std::fs::read_to_string(&history).is_ok_and(|text| text.trim() == "enabled")
@@ -427,53 +422,127 @@ pub(super) fn run_favorites(app: &adw::Application) {
         format!("Empty\t{}\n", gio::File::for_path(empty.path()).uri()),
     )
     .unwrap();
-    let file =
-        input::OpenedFile::from_file(&gio::File::for_path(photos.path().join("1.png"))).unwrap();
-    window::build(app, &Default::default(), Some(file));
+    window::build(app, &Default::default(), None);
     let window = app
         .active_window()
         .and_downcast::<adw::ApplicationWindow>()
         .unwrap();
-    let menu = widgets(window.upcast_ref())
-        .into_iter()
-        .find(|w| w.widget_name() == "favorite-folders-button")
-        .and_downcast::<gtk::MenuButton>()
-        .unwrap();
-    let button = |name: &str, label: Option<&str>| {
-        menu.popup();
-        let popover = menu.popover().unwrap();
-        wait("favorites popup mapped", || popover.is_mapped());
-        widgets(popover.upcast_ref())
+    let find = |name| {
+        widgets(window.upcast_ref())
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|button| {
-                button.widget_name() == name
-                    && label.is_none_or(|label| button.label().as_deref() == Some(label))
-            })
+            .find(|widget| widget.widget_name() == name)
             .unwrap()
     };
-    button("favorite-add-current", None).emit_clicked();
-    let document = std::fs::read_to_string(&store).unwrap();
-    assert_eq!(document.lines().count(), 2);
-    button("favorite-add-current", None).emit_clicked();
-    assert_eq!(std::fs::read_to_string(&store).unwrap(), document);
-    button("open-favorite-folder", Some("Empty")).emit_clicked();
-    let empty_view = || {
-        widgets(window.upcast_ref())
-            .iter()
-            .any(|w| w.widget_name() == "empty-media-state" && w.is_visible())
-    };
-    wait("empty favorite displays an empty viewer", empty_view);
+    let places = find("empty-media-places").downcast::<gtk::Box>().unwrap();
+    let recent = find("record-recent-media-preference");
+    let show = find("show-favorite-folders")
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    let favorites = find("favorite-folders-panel");
+    wait("two equal place columns above their panels", || {
+        window.is_active()
+            && places.orientation() == gtk::Orientation::Horizontal
+            && places.first_child().unwrap().width() > 0
+            && places
+                .first_child()
+                .unwrap()
+                .width()
+                .abs_diff(places.last_child().unwrap().width())
+                <= 1
+            && favorites.is_mapped()
+    });
+    assert!(find("recent-media").prev_sibling().as_ref() == Some(&recent));
+    assert!(favorites.prev_sibling().as_ref() == Some(show.upcast_ref()));
+    assert!(favorites.width() <= 480);
     assert!(
         !widgets(window.upcast_ref())
             .iter()
-            .any(|w| w.widget_name() == "viewer-controls" && w.is_visible())
+            .any(|w| w.widget_name() == "favorite-folders-button")
     );
-    button(
-        "open-favorite-folder",
-        photos.path().file_name().and_then(|name| name.to_str()),
-    )
-    .emit_clicked();
+    assert!(show.is_active() && show.activate());
+    wait("favorites hidden without dropping the preference", || {
+        !favorites.is_visible() && show.is_mapped()
+    });
+    assert_eq!(
+        std::fs::read_to_string(config.join("show-favorites.conf"))
+            .unwrap()
+            .trim(),
+        "false"
+    );
+    assert!(
+        std::fs::read_to_string(&store)
+            .unwrap()
+            .starts_with("Empty")
+    );
+    assert!(show.activate());
+    wait("favorites restored", || favorites.is_mapped());
+    window.set_default_size(620, 680);
+    wait("narrow window stacks both columns", || {
+        places.orientation() == gtk::Orientation::Vertical
+    });
+    let add_folder = || {
+        find("favorite-add-folder")
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let picker = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+                .find(|dialog| {
+                    dialog.is_active() && dialog.title().as_deref() == Some("Add Favorite Folder")
+                })
+        };
+        wait("native favorite folder chooser", || picker().is_some());
+        let dialog = picker().unwrap();
+        development_features::native_key("ctrl+l");
+        wait("favorite location entry", || {
+            gtk::prelude::GtkWindowExt::focus(&dialog)
+                .is_some_and(|widget| widget.is::<gtk::Editable>())
+        });
+        gtk::prelude::GtkWindowExt::focus(&dialog)
+            .and_downcast::<gtk::Editable>()
+            .unwrap()
+            .set_text(photos.path().to_str().unwrap());
+        development_features::native_key("Return");
+        wait("folder chooser completed", || !dialog.is_visible());
+    };
+    add_folder();
+    wait("favorite folder is stored", || {
+        std::fs::read_to_string(&store).unwrap().lines().count() == 2
+    });
+    let document = std::fs::read_to_string(&store).unwrap();
+    add_folder();
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), document);
+    let row = |label: &str| {
+        widgets(&favorites)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|button| {
+                button.widget_name() == "open-favorite-folder"
+                    && button
+                        .child()
+                        .and_downcast::<gtk::Label>()
+                        .is_some_and(|child| child.text() == label)
+            })
+            .unwrap()
+    };
+    row("Empty").emit_clicked();
+    wait("empty folder keeps the inline viewer", || {
+        window
+            .lookup_action("empty-folder")
+            .and_then(|action| action.state())
+            .is_some_and(|v| v.str() == empty.path().to_str())
+    });
+    row("Empty")
+        .next_sibling()
+        .unwrap()
+        .next_sibling()
+        .and_downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(std::fs::read_to_string(&store).unwrap().lines().count(), 1);
+    row(photos.path().file_name().unwrap().to_str().unwrap()).emit_clicked();
     wait("favorite opens first naturally ordered file", || {
         selected(&window, "1.png") && window.lookup_action("next-media").unwrap().is_enabled()
     });

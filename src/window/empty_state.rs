@@ -7,6 +7,7 @@ pub(super) fn install(
     viewport: &gtk::Box,
     viewer: &gtk::Box,
     controls: &gtk::Box,
+    favorites: (gtk::CheckButton, gtk::Box),
 ) {
     let button = gtk::Button::with_label("Open File");
     button.set_widget_name("open-file-button");
@@ -16,7 +17,48 @@ pub(super) fn install(
     button.add_css_class("pill");
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.append(&button);
-    content.append(&super::recent_media::install(window));
+    let places = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    places.set_widget_name("empty-media-places");
+    for (preference, panel) in [super::recent_media::install(window), favorites] {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        column.set_valign(gtk::Align::Start);
+        column.append(&preference);
+        column.append(&panel);
+        let clamp = adw::Clamp::builder()
+            .maximum_size(480)
+            .tightening_threshold(380)
+            .child(&column)
+            .hexpand(true)
+            .build();
+        places.append(&clamp);
+    }
+    let resize = {
+        let weak = places.downgrade();
+        move |width| {
+            if let Some(places) = weak.upgrade() {
+                let narrow = width < 720;
+                places.set_orientation(if narrow {
+                    gtk::Orientation::Vertical
+                } else {
+                    gtk::Orientation::Horizontal
+                });
+                places.set_homogeneous(!narrow);
+            }
+        }
+    };
+    resize(window.default_width());
+    window.connect_realize(move |window| {
+        if let Some(surface) = window.surface() {
+            let update = resize.clone();
+            surface.connect_layout(move |_, width, _| update(width));
+        }
+    });
+    let places_clamp = adw::Clamp::builder()
+        .maximum_size(976)
+        .tightening_threshold(860)
+        .child(&places)
+        .build();
+    content.append(&places_clamp);
     let page = adw::StatusPage::builder()
         .icon_name("folder-open-symbolic")
         .title("Open a photo or video to get started")

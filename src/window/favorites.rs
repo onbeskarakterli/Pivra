@@ -46,18 +46,40 @@ fn parse(text: &str) -> Vec<Favorite> {
     items
 }
 
-fn save(items: &[Favorite]) {
-    let text: String = items
-        .iter()
-        .map(|item| format!("{}\t{}\n", item.label, item.uri))
+fn items(store: &gio::ListStore) -> impl Iterator<Item = (u32, Favorite)> + '_ {
+    (0..store.n_items()).filter_map(|index| {
+        let record = store.item(index).and_downcast::<glib::BoxedAnyObject>()?;
+        let favorite = record.borrow::<Favorite>().clone();
+        Some((index, favorite))
+    })
+}
+
+fn save(store: &gio::ListStore) {
+    let text: String = items(store)
+        .map(|(_, item)| format!("{}\t{}\n", item.label, item.uri))
         .collect();
     places::save(SETTINGS, &text);
 }
 
 thread_local! {
-    static FAVORITES: RefCell<Vec<Favorite>> = RefCell::new(
-        parse(&places::read(SETTINGS, 144 * 1024).unwrap_or_default())
-    );
+    static FAVORITES: gio::ListStore = {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        for favorite in parse(&places::read(SETTINGS, 144 * 1024).unwrap_or_default()) {
+            store.append(&glib::BoxedAnyObject::new(favorite));
+        }
+        store
+    };
+    static SHOW: gio::SimpleAction = {
+        let visible = places::read("show-favorites.conf", 16).is_none_or(|value| value.trim() != "false");
+        let action = gio::SimpleAction::new_stateful("show-favorites", None, &visible.to_variant());
+        action.connect_change_state(|action, value| {
+            if let Some(visible) = value.and_then(|value| value.get::<bool>()) {
+                places::save("show-favorites.conf", if visible { "true\n" } else { "false\n" });
+                action.set_state(&visible.to_variant());
+            }
+        });
+        action
+    };
 }
 
 struct OpenFolder {
@@ -163,7 +185,7 @@ pub(super) fn install(
     watch: &Rc<RefCell<Option<Rc<FolderWatch>>>>,
     view: &ImageView,
     undo: &Rc<Undo>,
-) -> gtk::MenuButton {
+) -> (gtk::CheckButton, gtk::Box) {
     let state = Rc::new(OpenFolder {
         window: window.downgrade(),
         title: title.downgrade(),
@@ -173,13 +195,6 @@ pub(super) fn install(
         undo: undo.clone(),
         pending: RefCell::new(None),
     });
-    let button = gtk::MenuButton::builder()
-        .icon_name("user-bookmarks-symbolic")
-        .tooltip_text("Favorite Folders")
-        .build();
-    button.set_widget_name("favorite-folders-button");
-    let popover = gtk::Popover::new();
-    let owner = state.clone();
     let empty = gio::SimpleAction::new("show-empty-favorite", Some(glib::VariantTy::STRING));
     let state_for_empty = Rc::downgrade(&state);
     empty.connect_activate(move |_, value| {
@@ -194,8 +209,6 @@ pub(super) fn install(
         }
     });
     window.add_action(&empty);
-    popover.connect_show(move |popover| rebuild(&owner, popover));
-    button.set_popover(Some(&popover));
     let owner = Rc::downgrade(&state);
     window.connect_close_request(move |_| {
         if let Some(owner) = owner.upgrade() {
@@ -203,67 +216,90 @@ pub(super) fn install(
         }
         glib::Propagation::Proceed
     });
-    button
-}
 
-fn rebuild(state: &Rc<OpenFolder>, popover: &gtk::Popover) {
+    let preference = gtk::CheckButton::with_label("Show Favorites");
+    preference.set_widget_name("show-favorite-folders");
+    preference.set_halign(gtk::Align::Center);
+    preference.set_action_name(Some("win.show-favorites"));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let add = gtk::Button::with_label("Add Current Folder");
-    add.set_widget_name("favorite-add-current");
-    let current = state
-        .context
-        .borrow()
-        .collection
-        .current()
-        .and_then(|item| item.path().parent())
-        .map(Path::to_owned);
-    add.set_sensitive(current.is_some());
-    if let Some(folder) = current {
-        let popup = popover.downgrade();
-        let notify = state.undo.clone();
-        add.connect_clicked(move |_| {
-            let uri = gio::File::for_path(&folder).uri().to_string();
-            let label: String = folder
-                .file_name()
-                .unwrap_or(folder.as_os_str())
-                .to_string_lossy()
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .take(64)
-                .collect();
-            FAVORITES.with(|catalog| {
-                let mut items = catalog.borrow_mut();
-                if items.iter().any(|item| item.uri == uri) {
-                    notify.notify("Folder is already a favorite");
-                } else if items.len() >= MAX {
-                    notify.notify("Favorite folder limit reached");
-                } else if places::local_uri(&uri) && valid_label(&label) {
-                    items.push(Favorite {
-                        label: label.clone(),
-                        uri,
-                    });
-                    save(&items);
-                    notify.notify("Favorite folder added");
-                }
-            });
-            if let Some(popover) = popup.upgrade() {
-                popover.popdown();
+    content.set_widget_name("favorite-folders-panel");
+    SHOW.with(|action| {
+        window.add_action(action);
+        action
+            .bind_property("state", &content, "visible")
+            .transform_to(|_, state: glib::Variant| state.get::<bool>())
+            .sync_create()
+            .build();
+    });
+
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let title = gtk::Label::new(Some("Favorites"));
+    title.add_css_class("heading");
+    title.set_hexpand(true);
+    title.set_xalign(0.);
+    head.append(&title);
+    let add = gtk::Button::with_label("Add Folder");
+    add.add_css_class("flat");
+    add.set_widget_name("favorite-add-folder");
+    let owner = window.downgrade();
+    let notify = state.undo.clone();
+    add.connect_clicked(move |_| {
+        let Some(window) = owner.upgrade() else {
+            return;
+        };
+        let notify = notify.clone();
+        let dialog = gtk::FileDialog::builder()
+            .title("Add Favorite Folder")
+            .modal(true)
+            .build();
+        dialog.select_folder(Some(&window), gio::Cancellable::NONE, move |result| {
+            if let Ok(folder) = result
+                && let Some(path) = folder.path()
+            {
+                let uri = folder.uri().to_string();
+                let label: String = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .take(64)
+                    .collect();
+                FAVORITES.with(|store| {
+                    if items(store).any(|(_, item)| item.uri == uri) {
+                        notify.notify("Folder is already a favorite");
+                    } else if store.n_items() as usize >= MAX {
+                        notify.notify("Favorite folder limit reached");
+                    } else if places::local_uri(&uri) && valid_label(&label) {
+                        store.append(&glib::BoxedAnyObject::new(Favorite { label, uri }));
+                        save(store);
+                        notify.notify("Favorite folder added");
+                    }
+                });
             }
         });
-    }
-    content.append(&add);
-    let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    FAVORITES.with(|catalog| {
-        let items = catalog.borrow();
-        if items.is_empty() {
-            let label = gtk::Label::new(Some("No favorite folders"));
-            label.add_css_class("dim-label");
-            rows.append(&label);
-        }
-        for item in items.iter() {
+    });
+    head.append(&add);
+    content.append(&head);
+    let rows = gtk::ListBox::new();
+    rows.set_selection_mode(gtk::SelectionMode::None);
+    rows.add_css_class("boxed-list");
+    FAVORITES.with(|store| {
+        rows.bind_model(Some(store), move |item| {
+            let record = item
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .expect("favorite");
+            let item = record.borrow::<Favorite>().clone();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            let open = gtk::Button::with_label(&item.label);
+            let open = gtk::Button::new();
             open.set_widget_name("open-favorite-folder");
+            let label = gtk::Label::builder()
+                .label(&item.label)
+                .xalign(0.)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(40)
+                .build();
+            open.set_child(Some(&label));
             open.set_hexpand(true);
             open.add_css_class("flat");
             let folder = gio::File::for_uri(&item.uri)
@@ -271,54 +307,44 @@ fn rebuild(state: &Rc<OpenFolder>, popover: &gtk::Popover) {
                 .expect("local bookmark");
             open.set_tooltip_text(Some(&folder.to_string_lossy()));
             let owner = state.clone();
-            let popup = popover.downgrade();
-            open.connect_clicked(move |_| {
-                if let Some(popover) = popup.upgrade() {
-                    popover.popdown();
-                }
-                owner.select(folder.clone());
-            });
+            open.connect_clicked(move |_| owner.select(folder.clone()));
             let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+            edit.add_css_class("flat");
             edit.set_tooltip_text(Some("Rename Favorite"));
-            let popup = popover.downgrade();
             let owner = state.window.clone();
             let record = item.clone();
             edit.connect_clicked(move |_| {
-                if let Some(popover) = popup.upgrade() {
-                    popover.popdown();
-                }
                 if let Some(window) = owner.upgrade() {
                     rename_label(&window, &record);
                 }
             });
             let remove = gtk::Button::from_icon_name("list-remove-symbolic");
+            remove.add_css_class("flat");
             remove.set_tooltip_text(Some("Remove Favorite"));
-            let popup = popover.downgrade();
-            let uri = item.uri.clone();
             remove.connect_clicked(move |_| {
-                FAVORITES.with(|catalog| {
-                    let mut items = catalog.borrow_mut();
-                    items.retain(|item| item.uri != uri);
-                    save(&items);
-                });
-                if let Some(popover) = popup.upgrade() {
-                    popover.popdown();
-                }
+                FAVORITES.with(|store| {
+                    if let Some((index, _)) =
+                        items(store).find(|(_, favorite)| favorite.uri == item.uri)
+                    {
+                        store.remove(index);
+                        save(store);
+                    }
+                })
             });
             for control in [&open, &edit, &remove] {
                 row.append(control);
             }
-            rows.append(&row);
-        }
+            row.upcast()
+        })
     });
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .max_content_height(240)
+        .max_content_height(192)
         .propagate_natural_height(true)
         .child(&rows)
         .build();
     content.append(&scroll);
-    popover.set_child(Some(&content));
+    (preference, content)
 }
 
 fn rename_label(window: &adw::ApplicationWindow, favorite: &Favorite) {
@@ -341,11 +367,12 @@ fn rename_label(window: &adw::ApplicationWindow, favorite: &Favorite) {
         if response != "rename" || !valid_label(&label.text()) {
             return;
         }
-        FAVORITES.with(|catalog| {
-            let mut items = catalog.borrow_mut();
-            if let Some(item) = items.iter_mut().find(|item| item.uri == uri) {
+        FAVORITES.with(|store| {
+            if let Some((index, mut item)) = items(store).find(|(_, favorite)| favorite.uri == uri)
+            {
                 item.label = label.text().trim().to_owned();
-                save(&items);
+                store.splice(index, 1, &[glib::BoxedAnyObject::new(item)]);
+                save(store);
             }
         });
     });

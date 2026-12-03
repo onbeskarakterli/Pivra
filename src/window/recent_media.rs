@@ -133,7 +133,7 @@ thread_local! {
     static RECENT: Rc<History> = History::new();
 }
 
-pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
+pub(super) fn install(window: &adw::ApplicationWindow) -> (gtk::CheckButton, gtk::Box) {
     let history = RECENT.with(Rc::clone);
     let record = gio::SimpleAction::new(RECORD, Some(glib::VariantTy::STRING));
     let service = history.clone();
@@ -149,12 +149,7 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
     window.add_action(&history.enabled);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let section = adw::Clamp::builder()
-        .maximum_size(480)
-        .tightening_threshold(360)
-        .child(&content)
-        .build();
-    section.set_widget_name("recent-media");
+    content.set_widget_name("recent-media");
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let title = gtk::Label::new(Some("Recent Media"));
     title.add_css_class("heading");
@@ -180,18 +175,12 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
     recording.set_widget_name("record-recent-media-preference");
     recording.set_halign(gtk::Align::Center);
     recording.set_action_name(Some("win.keep-recent-media"));
-    content.append(&recording);
 
     let refresh_visible = {
-        let header = header.downgrade();
-        let scroll = scroll.downgrade();
+        let content = content.downgrade();
         move |model: &gtk::StringList| {
-            let present = model.n_items() > 0;
-            if let Some(header) = header.upgrade() {
-                header.set_visible(present);
-            }
-            if let Some(scroll) = scroll.upgrade() {
-                scroll.set_visible(present);
+            if let Some(content) = content.upgrade() {
+                content.set_visible(model.n_items() > 0);
             }
         }
     };
@@ -201,7 +190,7 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
         .connect_items_changed(move |model, _, _, _| refresh_visible(model));
     let model = history.model.downgrade();
     let visibility = RefCell::new(Some(visibility));
-    section.connect_destroy(move |_| {
+    content.connect_destroy(move |_| {
         if let (Some(model), Some(handler)) = (model.upgrade(), visibility.take()) {
             model.disconnect(handler);
         }
@@ -317,7 +306,7 @@ pub(super) fn install(window: &adw::ApplicationWindow) -> adw::Clamp {
         row.append(&remove);
         row.upcast()
     });
-    section
+    (recording, content)
 }
 
 #[cfg(test)]

@@ -931,7 +931,8 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         viewer_row.append(view.widget());
         viewer_row.append(view.information_widget());
         viewport.prepend(&viewer_row);
-        empty_state::install(&window, &viewport, &viewer_row, &groups);
+        let favorites = favorites::install(&window, &title, &context, &folder_watch, &view, &undo);
+        empty_state::install(&window, &viewport, &viewer_row, &groups, favorites);
         let info_button = gtk::ToggleButton::builder()
             .icon_name("help-about-symbolic")
             .tooltip_text("Media information (I)")
@@ -1431,14 +1432,6 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
             ));
         });
         window.add_action(&open_file);
-        header.pack_start(&favorites::install(
-            &window,
-            &title,
-            &context,
-            &folder_watch,
-            &view,
-            &undo,
-        ));
         file_chooser::install(&window, app);
         let closing_watch = folder_watch.clone();
         window.connect_close_request(move |_| {

@@ -12,6 +12,8 @@ mod batch_menu;
 #[path = "image_edit/crop.rs"]
 mod crop;
 
+#[path = "image_edit/destination.rs"]
+mod destination;
 #[path = "image_edit/header.rs"]
 mod header;
 pub(super) use header::install as header_controls;

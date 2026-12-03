@@ -1,5 +1,5 @@
 //! Shared batch destination options, with optional per-image resize dimensions.
-use super::processing::{Operation, Options, Resize};
+use super::processing::{Collision, Operation, Options, Resize};
 use adw::prelude::*;
 use pivra::image_edit::export::{Format, MAX_EDGE, Size};
 use std::path::PathBuf;
@@ -44,7 +44,7 @@ impl Controls {
         let format = gtk::DropDown::from_strings(&["PNG (lossless)", "JPEG"]);
         let quality = spin(1., 100., 90.);
         let percent = spin(1., 3200., 100.);
-        let collision = gtk::DropDown::from_strings(&["Skip Existing", "Keep Both"]);
+        let collision = gtk::DropDown::from_strings(&["Skip Existing", "Keep Both", "Overwrite"]);
         let preview = gtk::Label::new(None);
         preview.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         let label = preview.clone();
@@ -55,7 +55,7 @@ impl Controls {
             let output = Options {
                 operation,
                 format,
-                keep_both: false,
+                collision: Collision::Skip,
             }
             .output(&example);
             label.set_text(&format!("Example output · {}", output.display()));
@@ -145,7 +145,11 @@ impl Controls {
             } else {
                 Format::Png
             },
-            keep_both: self.collision.selected() == 1,
+            collision: match self.collision.selected() {
+                1 => Collision::KeepBoth,
+                2 => Collision::Overwrite,
+                _ => Collision::Skip,
+            },
         }
     }
 }

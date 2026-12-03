@@ -2364,6 +2364,88 @@ pub(super) fn multi_selection(app: &adw::Application) {
         }
         assert_eq!(std::fs::read(&existing).unwrap(), b"existing output");
         assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 3);
+        let source_existing = folder.path().join("1-converted.png");
+        let source_late = folder.path().join("3-photo-converted.png");
+        std::fs::write(&source_existing, b"authorized output").unwrap();
+        let confirm_source = || {
+            window
+                .lookup_action("convert-selected-images")
+                .unwrap()
+                .activate(None);
+            wait("source batch options are visible", || {
+                chooser(&window).is_some()
+            });
+            let dialog = chooser(&window)
+                .and_downcast::<adw::MessageDialog>()
+                .unwrap();
+            let choices = widgets(dialog.upcast_ref());
+            let source = choices
+                .iter()
+                .find(|widget| widget.widget_name() == "output-source-folder")
+                .and_then(|widget| widget.downcast_ref::<gtk::CheckButton>())
+                .unwrap();
+            source.set_active(true);
+            choices
+                .iter()
+                .filter_map(|widget| widget.downcast_ref::<gtk::DropDown>())
+                .nth(1)
+                .unwrap()
+                .set_selected(2);
+            dialog.response("continue");
+            dialog.close();
+            let prompt = || {
+                chooser(&window)
+                    .and_downcast::<adw::MessageDialog>()
+                    .filter(|prompt| {
+                        prompt.heading().as_deref() == Some("Overwrite Existing Outputs?")
+                    })
+            };
+            wait(
+                "source folder goes directly to identified overwrite prompt",
+                || prompt().is_some(),
+            );
+            let prompt = prompt().unwrap();
+            assert!(widgets(prompt.upcast_ref()).iter().any(|widget| {
+                widget
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text().contains(source_existing.to_str().unwrap()))
+            }));
+            prompt
+        };
+        let prompt = confirm_source();
+        prompt.response("cancel");
+        prompt.close();
+        wait("cancelling overwrite returns to viewer", || {
+            window.is_active()
+        });
+        assert_eq!(
+            std::fs::read(&source_existing).unwrap(),
+            b"authorized output"
+        );
+        assert!(!source_late.exists());
+
+        let prompt = confirm_source();
+        std::fs::write(&source_late, b"created after authorization").unwrap();
+        prompt.response("overwrite");
+        prompt.close();
+        wait("confirmed source-folder overwrite finishes", || {
+            gtk::gdk_pixbuf::Pixbuf::from_file(&source_existing)
+                .is_ok_and(|image| image.width() == 64)
+        });
+        wait(
+            "late conflicts are reported before the batch completes",
+            || {
+                widgets(window.upcast_ref()).iter().any(|widget| {
+                    widget.downcast_ref::<gtk::Label>().is_some_and(|label| {
+                        label.text().contains("1 converted · 2 skipped · 0 failed")
+                    })
+                })
+            },
+        );
+        assert_eq!(
+            std::fs::read(&source_late).unwrap(),
+            b"created after authorization"
+        );
         for name in ["1.png", "3-photo.png"] {
             assert_eq!(
                 std::fs::read(folder.path().join(name)).unwrap(),

@@ -5,18 +5,21 @@ use super::super::{
     slideshow,
     undo::Undo,
 };
+use super::destination::{self, Folder};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use pivra::image_edit::{Operation as Transform, export};
 use std::{path::PathBuf, rc::Rc};
 
+#[path = "batch/conflicts.rs"]
+mod conflicts;
 #[path = "batch/options.rs"]
 mod options;
 #[path = "batch/processing.rs"]
 mod processing;
 
 use options::Controls;
-use processing::{Operation, Options, Outcome, Resize};
+use processing::{Collision, Operation, Options, Outcome, Resize};
 
 pub(super) const ACTION: &str = "convert-selected-images";
 pub(super) const RESIZE: &str = "resize-selected-images";
@@ -136,6 +139,7 @@ JPEG and PNG are re-encoded in sRGB with orientation applied and embedded metada
     dialog.add_responses(&[("cancel", "Cancel"), ("continue", "Choose Destination…")]);
     dialog.set_close_response("cancel");
     dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
+    let source_folder = destination::append_choices(&controls.content, &dialog);
     dialog.set_extra_child(Some(&controls.content));
     let paths = std::cell::RefCell::new(Some(paths));
     let owner = window.downgrade();
@@ -146,7 +150,12 @@ JPEG and PNG are re-encoded in sRGB with orientation applied and embedded metada
         if response == "continue"
             && let Some(window) = owner.upgrade()
         {
-            choose(&window, paths, controls.options(), notify.clone());
+            let options = controls.options();
+            if source_folder.is_active() {
+                start(&window, paths, Folder::Source, options, notify.clone());
+            } else {
+                choose(&window, paths, options, notify.clone());
+            }
         }
     });
     dialog.present();
@@ -158,10 +167,6 @@ fn choose(
     options: Options,
     notify: Rc<Undo>,
 ) {
-    let Some(permit) = export::Permit::acquire() else {
-        notify.notify("Another image export is in progress");
-        return;
-    };
     let dialog = gtk::FileDialog::builder()
         .title("Choose Image Output Destination")
         .modal(true)
@@ -177,80 +182,185 @@ fn choose(
             notify.notify("Choose a local destination folder");
             return;
         };
-        let dialog = adw::MessageDialog::new(Some(&window), Some("Processing images…"), None);
-        dialog.set_destroy_with_parent(true);
-        dialog.add_response("cancel", "Cancel");
-        dialog.set_close_response("cancel");
-        let cancel = gio::Cancellable::new();
-        let stop = cancel.clone();
-        dialog.connect_response(None, move |_, _| stop.cancel());
-        let stop = cancel.clone();
-        let close = window.connect_close_request(move |_| {
-            stop.cancel();
-            glib::Propagation::Proceed
-        });
-        let stop = cancel.clone();
-        let destroy = window.connect_destroy(move |_| stop.cancel());
-        let hold = window.application().map(|app| app.hold());
+        start(&window, paths, Folder::Chosen(directory), options, notify);
+    });
+}
+
+fn start(
+    window: &adw::ApplicationWindow,
+    paths: Vec<PathBuf>,
+    folder: Folder,
+    options: Options,
+    notify: Rc<Undo>,
+) {
+    let Some(permit) = export::Permit::acquire() else {
+        notify.notify("Another image export is in progress");
+        return;
+    };
+    if options.collision != Collision::Overwrite {
+        run(
+            window,
+            paths,
+            folder,
+            options,
+            notify,
+            permit,
+            conflicts::Replacements::new(),
+        );
+        return;
+    }
+    let cancel = gio::Cancellable::new();
+    let dialog = progress(window, "Checking existing output files…", &cancel);
+    let sources = paths.clone();
+    let scan_folder = folder.clone();
+    let token = cancel.clone();
+    let inspect =
+        gio::spawn_blocking(move || conflicts::inspect(&sources, &scan_folder, options, &token));
+    let owner = window.downgrade();
+    dialog.present();
+    glib::MainContext::default().spawn_local(async move {
+        let result = inspect.await;
+        let cancelled = cancel.is_cancelled();
+        dialog.close();
+        let Some(window) = owner.upgrade().filter(|window| window.is_visible() && !cancelled) else { return };
+        let approved = match result {
+            Ok(Ok(approved)) => approved,
+            Ok(Err(error)) => {
+                notify.notify(&format!("Could not check output destinations · {error}"));
+                return;
+            }
+            Err(_) => {
+                notify.notify("Could not check output destinations");
+                return;
+            }
+        };
+        if approved.is_empty() {
+            run(&window, paths, folder, options, notify, permit, approved);
+            return;
+        }
+        let prompt = adw::MessageDialog::new(Some(&window), Some("Overwrite Existing Outputs?"), Some(&format!(
+            "Replace {} existing destination file(s) listed below? Existing sources and other conflicts will be left intact. Replacement cannot be undone.", approved.len()
+        )));
+        prompt.set_destroy_with_parent(true);
+        prompt.set_modal(true);
+        prompt.add_responses(&[("cancel", "Cancel"), ("overwrite", "Overwrite")]);
+        prompt.set_default_response(Some("cancel"));
+        prompt.set_close_response("cancel");
+        prompt.set_response_appearance("overwrite", adw::ResponseAppearance::Destructive);
+        prompt.set_extra_child(Some(&details(&conflicts::paths(&approved))));
+        let state = std::cell::RefCell::new(Some((paths, folder, notify, permit, approved)));
         let owner = window.downgrade();
-        dialog.present();
-        glib::MainContext::default().spawn_local(async move {
-            let (_permit, _hold) = (permit, hold);
-            let total = paths.len();
-            let (mut done, mut unsupported, mut existing) = (0, 0, 0);
-            let mut failed = Vec::new();
-            for (index, path) in paths.into_iter().enumerate() {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                dialog.set_body(&format!("File {} of {total}", index + 1));
-                let filename = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                let directory = directory.clone();
-                let worker_cancel = cancel.clone();
-                let job = gio::spawn_blocking(move || {
-                    processing::process(&path, &directory, options, &worker_cancel)
-                });
-                match job.await {
-                    Ok(Ok(Outcome::Written)) => done += 1,
-                    Ok(Ok(Outcome::Unsupported)) => unsupported += 1,
-                    Ok(Ok(Outcome::Existing)) => existing += 1,
-                    _ if cancel.is_cancelled() => break,
-                    Ok(Err(error)) => failed.push(format!("{filename} — {error}")),
-                    Err(_) => failed.push(format!("{filename} — File worker failed")),
-                }
-            }
-            let window = owner.upgrade();
-            if let Some(window) = window.as_ref() {
-                window.disconnect(close);
-                window.disconnect(destroy);
-            }
-            let skipped = unsupported + existing;
-            let cancelled = total - done - skipped - failed.len();
-            dialog.close();
-            let mut result = format!(
-                "{done} {} · {skipped} skipped · {} failed",
-                options.operation.suffix().replace('-', " "),
-                failed.len()
-            );
-            if skipped != 0 {
-                result.push_str(&format!(
-                    " · {unsupported} unsupported, {existing} already exist"
-                ));
-            }
-            if cancelled != 0 {
-                result.push_str(&format!(" · {cancelled} cancelled"));
-            }
-            if let Some(window) = window.filter(|window| window.is_visible()) {
-                notify.notify(&result);
-                if !failed.is_empty() {
-                    show_errors(&window, &result, &failed);
-                }
+        prompt.connect_response(None, move |_, response| {
+            let Some((paths, folder, notify, permit, approved)) = state.borrow_mut().take() else { return };
+            if response == "overwrite" && let Some(window) = owner.upgrade().filter(|window| window.is_visible()) {
+                run(&window, paths, folder, options, notify, permit, approved);
             }
         });
+        prompt.present();
+    });
+}
+
+fn progress(
+    window: &adw::ApplicationWindow,
+    title: &str,
+    cancel: &gio::Cancellable,
+) -> adw::MessageDialog {
+    let dialog = adw::MessageDialog::new(Some(window), Some(title), None);
+    dialog.set_destroy_with_parent(true);
+    dialog.add_response("cancel", "Cancel");
+    dialog.set_close_response("cancel");
+    let stop = cancel.clone();
+    dialog.connect_response(None, move |_, _| stop.cancel());
+    let stop = cancel.clone();
+    dialog.connect_destroy(move |_| stop.cancel());
+    dialog
+}
+
+fn run(
+    window: &adw::ApplicationWindow,
+    paths: Vec<PathBuf>,
+    folder: Folder,
+    options: Options,
+    notify: Rc<Undo>,
+    permit: export::Permit,
+    mut approved: conflicts::Replacements,
+) {
+    let cancel = gio::Cancellable::new();
+    let dialog = progress(window, "Processing images…", &cancel);
+    let stop = cancel.clone();
+    let close = window.connect_close_request(move |_| {
+        stop.cancel();
+        glib::Propagation::Proceed
+    });
+    let stop = cancel.clone();
+    let destroy = window.connect_destroy(move |_| stop.cancel());
+    let hold = window.application().map(|app| app.hold());
+    let owner = window.downgrade();
+    dialog.present();
+    glib::MainContext::default().spawn_local(async move {
+        let (_permit, _hold) = (permit, hold);
+        let total = paths.len();
+        let (mut done, mut unsupported, mut existing) = (0, 0, 0);
+        let mut failed = Vec::new();
+        for (index, path) in paths.into_iter().enumerate() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            dialog.set_body(&format!("File {} of {total}", index + 1));
+            let filename = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let folder = folder.clone();
+            let replacement = approved.remove(&path);
+            let worker_cancel = cancel.clone();
+            let job = gio::spawn_blocking(move || {
+                let directory = folder.for_source(&path)?;
+                processing::process(
+                    &path,
+                    directory,
+                    options,
+                    replacement.as_ref(),
+                    &worker_cancel,
+                )
+            });
+            match job.await {
+                Ok(Ok(Outcome::Written)) => done += 1,
+                Ok(Ok(Outcome::Unsupported)) => unsupported += 1,
+                Ok(Ok(Outcome::Existing)) => existing += 1,
+                _ if cancel.is_cancelled() => break,
+                Ok(Err(error)) => failed.push(format!("{filename} — {error}")),
+                Err(_) => failed.push(format!("{filename} — File worker failed")),
+            }
+        }
+        let window = owner.upgrade();
+        if let Some(window) = window.as_ref() {
+            window.disconnect(close);
+            window.disconnect(destroy);
+        }
+        let skipped = unsupported + existing;
+        let cancelled = total - done - skipped - failed.len();
+        dialog.close();
+        let mut result = format!(
+            "{done} {} · {skipped} skipped · {} failed",
+            options.operation.suffix().replace('-', " "),
+            failed.len()
+        );
+        if skipped != 0 {
+            result.push_str(&format!(
+                " · {unsupported} unsupported, {existing} already exist"
+            ));
+        }
+        if cancelled != 0 {
+            result.push_str(&format!(" · {cancelled} cancelled"));
+        }
+        if let Some(window) = window.filter(|window| window.is_visible()) {
+            notify.notify(&result);
+            if !failed.is_empty() {
+                show_errors(&window, &result, &failed);
+            }
+        }
     });
 }
 
@@ -263,18 +373,21 @@ fn show_errors(window: &adw::ApplicationWindow, summary: &str, errors: &[String]
     dialog.set_destroy_with_parent(true);
     dialog.add_response("close", "Close");
     dialog.set_close_response("close");
+    dialog.set_extra_child(Some(&details(&errors.join("\n"))));
+    dialog.present();
+}
+
+fn details(text: &str) -> gtk::ScrolledWindow {
     let details = gtk::Label::builder()
-        .label(errors.join("\n"))
+        .label(text)
         .xalign(0.)
         .wrap(true)
         .selectable(true)
         .build();
-    let scroll = gtk::ScrolledWindow::builder()
+    gtk::ScrolledWindow::builder()
         .min_content_height(100)
         .max_content_height(220)
         .propagate_natural_height(true)
         .child(&details)
-        .build();
-    dialog.set_extra_child(Some(&scroll));
-    dialog.present();
+        .build()
 }

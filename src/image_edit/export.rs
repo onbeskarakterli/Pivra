@@ -191,13 +191,74 @@ pub fn write(
     write_with_policy(image, target, format, false, cancel)
 }
 
+/// A replaceable directory entry recorded before the user authorizes a batch.
+pub struct ExistingDestination {
+    key: FileKey,
+    directory: (u64, u64),
+}
+
+impl ExistingDestination {
+    pub fn inspect(target: &Path) -> io::Result<Option<Self>> {
+        let metadata = match fs::symlink_metadata(target) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let parent = target
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing destination folder"))?;
+        let directory = fs::metadata(parent)?;
+        Ok(Some(Self {
+            key: FileKey::from_metadata(target, &metadata)?,
+            directory: (directory.dev(), directory.ino()),
+        }))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.key.path
+    }
+
+    pub fn identity(&self) -> (u64, u64) {
+        self.key.identity()
+    }
+}
+
+enum Replacement<'a> {
+    Original(&'a FileKey),
+    Destination(&'a ExistingDestination),
+}
+
+pub fn write_replacing(
+    image: &gdk_pixbuf::Pixbuf,
+    expected: &ExistingDestination,
+    format: Format,
+    cancel: &gio::Cancellable,
+) -> io::Result<()> {
+    write_output(
+        image,
+        expected.path(),
+        format,
+        false,
+        Some(Replacement::Destination(expected)),
+        cancel,
+    )
+}
+
 pub fn write_original(
     image: &gdk_pixbuf::Pixbuf,
     expected: &FileKey,
     format: Format,
     cancel: &gio::Cancellable,
 ) -> io::Result<()> {
-    write_output(image, &expected.path, format, false, Some(expected), cancel)
+    write_output(
+        image,
+        &expected.path,
+        format,
+        false,
+        Some(Replacement::Original(expected)),
+        cancel,
+    )
 }
 
 pub fn write_with_policy(
@@ -215,8 +276,21 @@ fn write_output(
     target: &Path,
     format: Format,
     keep_both: bool,
-    original: Option<&FileKey>,
+    replace: Option<Replacement<'_>>,
     cancel: &gio::Cancellable,
+) -> io::Result<()> {
+    stage_and_publish(target, format, keep_both, replace, cancel, |stream| {
+        encode(image, format, stream, cancel)
+    })
+}
+
+fn stage_and_publish(
+    target: &Path,
+    format: Format,
+    keep_both: bool,
+    replace: Option<Replacement<'_>>,
+    cancel: &gio::Cancellable,
+    encode: impl FnOnce(&gio::UnixOutputStream) -> io::Result<()>,
 ) -> io::Result<()> {
     cancelled(cancel)?;
     let parent = target
@@ -227,6 +301,13 @@ fn write_output(
         .ok_or_else(|| io::Error::other("Missing output filename"))?;
     let directory = File::open(parent)?;
     let held = directory.metadata()?;
+    if let Some(Replacement::Destination(expected)) = &replace
+        && expected.directory != (held.dev(), held.ino())
+    {
+        return Err(io::Error::other(
+            "The destination folder changed after confirmation",
+        ));
+    }
     let fd = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
     let mut temporary = Temporary {
         path: glib::mkdtemp(fd.join(".pivra-image-export-XXXXXX"))
@@ -240,14 +321,14 @@ fn write_output(
         .mode(0o600)
         .open(temporary.path.join("image"))?;
     let stream = gio::UnixOutputStream::take_fd(output.try_clone()?.into());
-    encode(image, format, &stream, cancel)?;
+    encode(&stream)?;
     stream.close(Some(cancel)).map_err(io::Error::other)?;
     cancelled(cancel)?;
     let current = fs::metadata(parent)?;
     if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
         return Err(io::Error::other("The destination folder changed"));
     }
-    if let Some(expected) = original {
+    if let Some(replace) = replace {
         return replacement::publish(
             &directory,
             &fd,
@@ -255,7 +336,7 @@ fn write_output(
             &mut temporary,
             name,
             target,
-            expected,
+            replace,
             format,
             &output,
             cancel,
@@ -339,6 +420,74 @@ impl Drop for Temporary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_or_cancelled_encoding_never_displaces_an_approved_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("edited.png");
+        fs::write(&target, b"existing output").unwrap();
+        let approved = ExistingDestination::inspect(&target).unwrap().unwrap();
+        for fail in [true, false] {
+            let token = gio::Cancellable::new();
+            let result = stage_and_publish(
+                &target,
+                Format::Png,
+                false,
+                Some(Replacement::Destination(&approved)),
+                &token,
+                |stream| {
+                    let (written, error) = stream
+                        .write_all(b"partial image", gio::Cancellable::NONE)
+                        .map_err(io::Error::other)?;
+                    assert_eq!(written, 13);
+                    assert!(error.is_none());
+                    if fail {
+                        return Err(io::Error::other("controlled encoder failure"));
+                    }
+                    token.cancel();
+                    Ok(())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"existing output");
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn approved_output_replacement_checks_identity_directory_and_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("selected");
+        fs::create_dir(&parent).unwrap();
+        let target = parent.join("edited.png");
+        let keeper = temp.path().join("keeper.png");
+        fs::write(&keeper, b"original").unwrap();
+        fs::write(&target, b"approved destination").unwrap();
+        let plan = ExistingDestination::inspect(&target).unwrap().unwrap();
+        let image = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, 3, 2).unwrap();
+        image.fill(0x9acae8ff);
+        let token = gio::Cancellable::new();
+        let cancelled = gio::Cancellable::new();
+        cancelled.cancel();
+        assert!(write_replacing(&image, &plan, Format::Png, &cancelled).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"approved destination");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        write_replacing(&image, &plan, Format::Png, &token).unwrap();
+        assert_eq!(gdk_pixbuf::Pixbuf::from_file(&target).unwrap().width(), 3);
+        assert!(write_replacing(&image, &plan, Format::Png, &token).is_err());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+
+        let plan = ExistingDestination::inspect(&target).unwrap().unwrap();
+        fs::rename(&parent, temp.path().join("retired")).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::write(&target, b"late arrival").unwrap();
+        assert!(write_replacing(&image, &plan, Format::Png, &token).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"late arrival");
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&keeper, &target).unwrap();
+        assert!(ExistingDestination::inspect(&target).unwrap().is_none());
+        assert_eq!(fs::read(&keeper).unwrap(), b"original");
+    }
 
     #[test]
     fn scaling_and_ratio_bounds() {

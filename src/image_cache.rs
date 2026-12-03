@@ -17,6 +17,14 @@ pub struct FileKey {
     ctime: (i64, i64),
 }
 impl FileKey {
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.dev, self.ino)
+    }
+
+    pub fn same_file_as(&self, identity: (u64, u64)) -> bool {
+        self.identity() == identity
+    }
+
     pub(crate) fn matches_regular(&self, metadata: &fs::Metadata, moved: bool) -> bool {
         metadata.is_file()
             && (self.dev, self.ino, self.len) == (metadata.dev(), metadata.ino(), metadata.len())
@@ -25,7 +33,10 @@ impl FileKey {
     }
 
     pub fn read(path: &Path) -> io::Result<Self> {
-        let m = fs::metadata(path)?;
+        Self::from_metadata(path, &fs::metadata(path)?)
+    }
+
+    pub(crate) fn from_metadata(path: &Path, m: &fs::Metadata) -> io::Result<Self> {
         if !m.is_file() {
             return Err(io::Error::other("not a regular file"));
         }

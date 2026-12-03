@@ -2,7 +2,7 @@
 use gtk::{gdk, gio, glib, prelude::*};
 use pivra::image_edit::{
     Edit, Operation as Transform,
-    export::{self, Format, Size},
+    export::{self, ExistingDestination, Format, Size},
 };
 use std::{
     io,
@@ -82,11 +82,18 @@ impl Operation {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Collision {
+    Skip,
+    KeepBoth,
+    Overwrite,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Options {
     pub(super) operation: Operation,
     pub(super) format: Format,
-    pub(super) keep_both: bool,
+    pub(super) collision: Collision,
 }
 
 impl Options {
@@ -105,6 +112,7 @@ impl Options {
         texture: &gdk::Texture,
         source: &Path,
         directory: &Path,
+        replacement: Option<&ExistingDestination>,
         cancel: &gio::Cancellable,
     ) -> io::Result<Outcome> {
         let (edit, size) = self
@@ -113,13 +121,22 @@ impl Options {
         // A fresh sRGB pixel buffer carries no source EXIF, XMP, IPTC, or ICC.
         // Glycin's normalized orientation is already present in the pixels.
         let image = export::pixels(texture, edit, size, cancel)?;
-        match export::write_with_policy(
-            &image,
-            &directory.join(self.output(source)),
-            self.format,
-            self.keep_both,
-            cancel,
-        ) {
+        let target = directory.join(self.output(source));
+        let result = if let Some(approved) = replacement {
+            if approved.path() != target {
+                return Err(io::Error::other("The confirmed destination changed"));
+            }
+            export::write_replacing(&image, approved, self.format, cancel)
+        } else {
+            export::write_with_policy(
+                &image,
+                &target,
+                self.format,
+                self.collision == Collision::KeepBoth,
+                cancel,
+            )
+        };
+        match result {
             Ok(()) => Ok(Outcome::Written),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(Outcome::Existing),
             Err(error) => Err(error),
@@ -138,6 +155,7 @@ pub(super) fn process(
     source: &Path,
     directory: &Path,
     options: Options,
+    replacement: Option<&ExistingDestination>,
     cancel: &gio::Cancellable,
 ) -> io::Result<Outcome> {
     if !options.operation.candidate(source) {
@@ -158,9 +176,16 @@ pub(super) fn process(
     if frame.delay().is_some() {
         return Ok(Outcome::Unsupported);
     }
+    if let Some(replacement) = replacement
+        && pivra::image_cache::FileKey::read(source)?.same_file_as(replacement.identity())
+    {
+        return Err(io::Error::other(
+            "The destination refers to the source file",
+        ));
+    }
     let texture = frame.texture();
     drop(frame);
-    options.publish(&texture, source, directory, cancel)
+    options.publish(&texture, source, directory, replacement, cancel)
 }
 
 #[cfg(test)]

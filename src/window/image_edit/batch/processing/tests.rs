@@ -6,7 +6,7 @@ fn options(operation: Operation) -> Options {
     Options {
         operation,
         format: Format::Png,
-        keep_both: false,
+        collision: Collision::Skip,
     }
 }
 
@@ -43,6 +43,7 @@ fn unsupported_media_never_reaches_the_decoder() {
                 &dir.path().join(filename),
                 dir.path(),
                 options(Operation::Rotate(2)),
+                None,
                 &cancel
             )
             .unwrap(),
@@ -54,6 +55,7 @@ fn unsupported_media_never_reaches_the_decoder() {
             &dir.path().join("still.tiff"),
             dir.path(),
             options(Operation::Sanitize),
+            None,
             &cancel
         )
         .unwrap(),
@@ -155,7 +157,8 @@ fn controlled_outputs_preserve_pixels_strip_metadata_and_protect_files() {
         let opts = options(operation);
         let target = out.path().join(opts.output(&path));
         assert_eq!(
-            opts.publish(&decoded, &path, out.path(), &cancel).unwrap(),
+            opts.publish(&decoded, &path, out.path(), None, &cancel)
+                .unwrap(),
             Outcome::Written
         );
         let image = Pixbuf::from_file(&target).unwrap();
@@ -188,7 +191,7 @@ fn controlled_outputs_preserve_pixels_strip_metadata_and_protect_files() {
     let png = out.path().join(sanitize.output(&path));
     assert_eq!(
         sanitize
-            .publish(&decoded, &path, out.path(), &cancel)
+            .publish(&decoded, &path, out.path(), None, &cancel)
             .unwrap(),
         Outcome::Written
     );
@@ -202,7 +205,7 @@ fn controlled_outputs_preserve_pixels_strip_metadata_and_protect_files() {
     assert_eq!(values(&Pixbuf::from_file(&png).unwrap()), pixels);
     assert_eq!(
         sanitize
-            .publish(&decoded, &path, out.path(), &cancel)
+            .publish(&decoded, &path, out.path(), None, &cancel)
             .unwrap(),
         Outcome::Existing
     );
@@ -223,7 +226,7 @@ fn controlled_outputs_preserve_pixels_strip_metadata_and_protect_files() {
     let decoded = texture(&trusted);
     assert_eq!(
         sanitized
-            .publish(&decoded, input, out.path(), &cancel)
+            .publish(&decoded, input, out.path(), None, &cancel)
             .unwrap(),
         Outcome::Written
     );
@@ -239,7 +242,7 @@ fn controlled_outputs_preserve_pixels_strip_metadata_and_protect_files() {
     assert_eq!((checked.width(), checked.height()), (32, 64));
     let oriented_png = sanitize.output(input);
     sanitize
-        .publish(&decoded, input, out.path(), &cancel)
+        .publish(&decoded, input, out.path(), None, &cancel)
         .unwrap();
     assert_eq!(
         values(&Pixbuf::from_file(out.path().join(oriented_png)).unwrap()),
@@ -249,7 +252,7 @@ fn controlled_outputs_preserve_pixels_strip_metadata_and_protect_files() {
     cancel.cancel();
     assert!(
         options(Operation::Resize(Resize::Percent(50.)))
-            .publish(&decoded, input, out.path(), &cancel)
+            .publish(&decoded, input, out.path(), None, &cancel)
             .is_err()
     );
     assert_eq!(fs::read_dir(out.path()).unwrap().count(), 3);

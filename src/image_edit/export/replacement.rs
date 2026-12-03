@@ -1,5 +1,5 @@
 //! Publish confirmed image edits without overwriting an unverified directory entry.
-use super::{FileKey, Format, Temporary, cancelled, move_no_replace};
+use super::{Format, Replacement, Temporary, cancelled, move_no_replace};
 use gtk::gio;
 use std::{
     ffi::OsStr,
@@ -16,11 +16,20 @@ pub(super) fn publish(
     temporary: &mut Temporary,
     name: &OsStr,
     target: &Path,
-    expected: &FileKey,
+    replace: Replacement<'_>,
     format: Format,
     output: &File,
     cancel: &gio::Cancellable,
 ) -> io::Result<()> {
+    let (expected, original) = match replace {
+        Replacement::Original(key) => (key, true),
+        Replacement::Destination(destination) => (&destination.key, false),
+    };
+    let changed = if original {
+        "The original changed. Use Save As to keep your edits."
+    } else {
+        "The destination changed after confirmation"
+    };
     let source_path = directory_fd.join(name);
     let mut source = OpenOptions::new()
         .read(true)
@@ -28,20 +37,20 @@ pub(super) fn publish(
         .open(&source_path)?;
     let metadata = source.metadata()?;
     if !expected.matches_regular(&metadata, false) {
-        return Err(io::Error::other(
-            "The original changed. Use Save As to keep your edits.",
-        ));
+        return Err(io::Error::other(changed));
     }
-    let mut signature = [0; 8];
-    let count = source.read(&mut signature)?;
-    let same_format = match format {
-        Format::Png => count == 8 && signature == *b"\x89PNG\r\n\x1a\n",
-        Format::Jpeg(_) => count >= 3 && signature.starts_with(&[0xff, 0xd8, 0xff]),
-    };
-    if !same_format {
-        return Err(io::Error::other(
-            "The original format cannot safely be replaced. Use Save As.",
-        ));
+    if original {
+        let mut signature = [0; 8];
+        let count = source.read(&mut signature)?;
+        let same_format = match format {
+            Format::Png => count == 8 && signature == *b"\x89PNG\r\n\x1a\n",
+            Format::Jpeg(_) => count >= 3 && signature.starts_with(&[0xff, 0xd8, 0xff]),
+        };
+        if !same_format {
+            return Err(io::Error::other(
+                "The original format cannot safely be replaced. Use Save As.",
+            ));
+        }
     }
     output.set_permissions(fs::Permissions::from_mode(
         metadata.permissions().mode() & 0o777,
@@ -49,9 +58,7 @@ pub(super) fn publish(
     output.sync_all()?;
     cancelled(cancel)?;
     if !expected.matches_regular(&fs::symlink_metadata(&source_path)?, false) {
-        return Err(io::Error::other(
-            "The original changed. Use Save As to keep your edits.",
-        ));
+        return Err(io::Error::other(changed));
     }
 
     // Linux lacks an identity-conditional rename. Move the entry aside, check
@@ -65,7 +72,7 @@ pub(super) fn publish(
         cancelled(cancel)
             .and_then(|_| move_no_replace(staged, OsStr::new("image"), directory, name))
     } else {
-        Err(io::Error::other("The original changed during replacement"))
+        Err(io::Error::other(changed))
     };
     match commit {
         Ok(()) => {

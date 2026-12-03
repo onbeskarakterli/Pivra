@@ -93,7 +93,7 @@ pub(super) fn run(app: &adw::Application) {
     wait("wide controls settle before measuring", || {
         buttons.is_mapped() && owner.width() >= 1050
     });
-    let initial = header.width();
+    let initial = header.compute_bounds(&owner).unwrap();
     let changes = std::rc::Rc::new(std::cell::Cell::new(0));
     for widget in [&header, &buttons, file_menu.upcast_ref()] {
         for property in ["visible", "sensitive", "opacity"] {
@@ -135,7 +135,7 @@ pub(super) fn run(app: &adw::Application) {
             selected(&owner, title) && ready()
         });
         assert_eq!(header, named("image-edit-header"));
-        assert_eq!(header.width(), initial);
+        assert_eq!(header.compute_bounds(&owner).unwrap(), initial);
         assert_eq!(size(), Some((64, 32)));
         assert!(!layer.is_visible());
         assert!(development_features::chooser(&owner).is_none());
@@ -374,6 +374,52 @@ pub(super) fn run(app: &adw::Application) {
                     .is_some_and(|title| !title.contains("photo.png *"))
         },
     );
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    action("transform-image").activate(Some(&"horizontal".to_variant()));
+    let source_save = || {
+        action("save-image-as").activate(None);
+        let options = dialog("Save Image As").unwrap();
+        widgets(options.upcast_ref())
+            .into_iter()
+            .find(|widget| widget.widget_name() == "output-source-folder")
+            .and_downcast::<gtk::CheckButton>()
+            .unwrap()
+            .set_active(true);
+        respond(options, "continue");
+        wait("Source Folder opens only the filename dialog", || {
+            dialog("Save in Source Folder").is_some()
+        });
+        assert!(file_picker().is_none());
+        let target = dialog("Save in Source Folder").unwrap();
+        let entry = widgets(target.upcast_ref())
+            .into_iter()
+            .find(|widget| widget.widget_name() == "output-source-filename")
+            .and_downcast::<gtk::Entry>()
+            .unwrap();
+        (target, entry)
+    };
+    let (collision, entry) = source_save();
+    entry.set_text("photo-edited.png");
+    let existing = std::fs::read(&saved).unwrap();
+    respond(collision, "save");
+    wait("conflicting Source Folder save finishes", || {
+        action("save-image-as").is_enabled()
+    });
+    assert_eq!(std::fs::read(&saved).unwrap(), existing);
+    assert!(
+        owner
+            .title()
+            .is_some_and(|title| title.contains("photo.png *"))
+    );
+    let (chosen, entry) = source_save();
+    entry.set_text("photo-custom.png");
+    respond(chosen, "save");
+    wait("custom edited name in the exact source folder", || {
+        folder.path().join("photo-custom.png").exists()
+            && owner
+                .title()
+                .is_some_and(|title| !title.contains("photo.png *"))
+    });
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let video = std::env::args().find(|arg| arg.ends_with(".mp4")).unwrap();
     development_features::open_uri(&owner, std::path::Path::new(&video));

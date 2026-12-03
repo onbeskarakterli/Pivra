@@ -1860,6 +1860,176 @@ pub(super) fn multi_selection(app: &adw::Application) {
     wait("control-click marks active and target", || {
         count.is_mapped() && count.text() == "2 selected"
     });
+    if std::env::args().any(|arg| arg == "--check-strip-menus") {
+        let switch = widget(&window, "thumbnail-select-mode")
+            .downcast::<gtk::ToggleButton>()
+            .unwrap();
+        let settings = widget(&window, "thumbnail-media-filter")
+            .downcast::<gtk::DropDown>()
+            .unwrap();
+        let actions = widget(&window, "thumbnail-selection-actions")
+            .downcast::<gtk::MenuButton>()
+            .unwrap();
+        let selection_menu = actions.popover().unwrap();
+        let context_menu = widget(&window, "thumbnail-selection-menu")
+            .downcast::<gtk::Popover>()
+            .unwrap();
+        let scroller = root
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .unwrap();
+        let hover = widgets(window.upcast_ref())
+            .iter()
+            .find_map(|widget| {
+                widget
+                    .observe_controllers()
+                    .iter::<glib::Object>()
+                    .filter_map(Result::ok)
+                    .filter_map(|controller| {
+                        controller.downcast::<gtk::EventControllerMotion>().ok()
+                    })
+                    .find(|controller| {
+                        controller.name().as_deref() == Some("pivra-thumbnail-visibility")
+                    })
+            })
+            .unwrap();
+        let overlay = hover.widget().unwrap();
+        let reveal = || {
+            hover.emit_by_name::<()>("motion", &[&30f64, &f64::from(overlay.height() - 10)]);
+            wait("thumbnail strip revealed", || scroller.is_mapped());
+        };
+        let park_pointer = || {
+            assert!(
+                std::process::Command::new("xdotool")
+                    .args(["mousemove", "0", "0"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            hover.emit_by_name::<()>("leave", &[]);
+        };
+        let pause = |popup: &gtk::Popover| {
+            let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let done = passed.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1300), move || {
+                done.set(true)
+            });
+            hover.emit_by_name::<()>("leave", &[]);
+            wait("ordinary thumbnail idle timeout elapsed", || passed.get());
+            assert!(
+                scroller.is_mapped() && popup.is_mapped(),
+                "strip menu {} must keep its owner visible, strip mapped={} popup mapped={}",
+                popup.widget_name(),
+                scroller.is_mapped(),
+                popup.is_mapped()
+            );
+        };
+        pin.emit_clicked();
+        assert!(!pin.is_active());
+        for menu in [&selection_menu, &context_menu] {
+            reveal();
+            eprintln!("checking idle protection for {}", menu.widget_name());
+            if menu == &selection_menu {
+                actions.popup();
+            } else {
+                super::video_mouse::click(&window, &cell(2).unwrap(), "3", "1");
+            }
+            wait("thumbnail menu is mapped", || menu.is_mapped());
+            pause(menu);
+            let find = |name| {
+                widgets(menu.upcast_ref())
+                    .into_iter()
+                    .find(|w| w.widget_name() == name)
+                    .unwrap()
+            };
+            find("batch-rotate-submenu-button")
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            let child = find("batch-rotate-submenu")
+                .downcast::<gtk::Popover>()
+                .unwrap();
+            wait("child menu is mapped", || child.is_mapped());
+            pause(&child);
+            assert!(menu.is_mapped());
+            native_key("Escape");
+            wait("Escape dismisses the child first", || {
+                !child.is_mapped() && menu.is_mapped()
+            });
+            native_key("Escape");
+            wait("Escape dismisses the root", || !menu.is_mapped());
+            park_pointer();
+            wait(
+                "closing the root resumes idle hide with pointer away",
+                || !scroller.is_mapped(),
+            );
+        }
+        let sort = widget(&window, "thumbnail-sort")
+            .downcast::<gtk::MenuButton>()
+            .unwrap();
+        let filter = widgets(settings.upcast_ref())
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::Popover>().ok())
+            .unwrap();
+        for popup in [sort.popover().unwrap(), filter] {
+            reveal();
+            popup.popup();
+            wait("native sort or filter popup maps", || popup.is_mapped());
+            pause(&popup);
+            popup.popdown();
+            park_pointer();
+            assert!(scroller.is_mapped(), "closing starts a new timeout");
+            wait("sort or filter popup no longer holds the strip", || {
+                !scroller.is_mapped()
+            });
+        }
+        reveal();
+        let clear = window.lookup_action("clear-thumbnail-selection").unwrap();
+        clear.activate(None);
+        switch.emit_clicked();
+        assert!(switch.is_active());
+        pin.emit_clicked();
+        click(0, &[]);
+        click(1, &[]);
+        click(2, &[]);
+        wait("explicit marks include images and a video", || {
+            count.text() == "3 selected"
+        });
+        settings.set_selected(1);
+        assert!(actions.is_visible());
+        switch.emit_clicked();
+        assert!(!switch.is_active());
+        settings.set_selected(0);
+        assert_eq!(count.text(), "0 selected");
+        assert!(!count.is_visible() && !actions.is_visible() && !clear.is_enabled());
+        assert!(
+            !window
+                .lookup_action("convert-selected-images")
+                .unwrap()
+                .is_enabled()
+        );
+        assert!(selected(&window, "3-photo.png"));
+        click(0, &[]);
+        wait("ordinary thumbnail navigation resumes", || {
+            selected(&window, "1.png")
+        });
+        click(2, &["Control_L"]);
+        wait("Ctrl-click still creates marks", || {
+            count.text() == "2 selected"
+        });
+        click(0, &["Shift_L"]);
+        wait("Shift-click still extends the range", || {
+            count.text() == "3 selected"
+        });
+        assert!(clear.is_enabled());
+        clear.activate(None);
+        assert_eq!(count.text(), "0 selected");
+        window.close();
+        eprintln!(
+            "PASS strip root and cascade idle holds, sort/filter, restart on dismissal, explicit Select-off across filters, normal navigation and modifiers"
+        );
+        return;
+    }
     if std::env::args().any(|arg| arg == "--check-batch-convert") {
         use adw::prelude::MessageDialogExt;
         window

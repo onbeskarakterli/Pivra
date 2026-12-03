@@ -569,6 +569,22 @@ impl ImageView {
         self.thumbnail_strip.widget()
     }
 
+    #[allow(
+        dead_code,
+        reason = "Standalone probes omit the strip menu integration"
+    )]
+    pub(super) fn watch_thumbnail_popup(&self, popup: &gtk::Popover) {
+        self.thumbnail_strip.watch_popup(popup);
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Standalone probes omit the strip menu integration"
+    )]
+    pub(super) fn dismiss_thumbnail_popups(&self) {
+        self.thumbnail_strip.close_popups();
+    }
+
     #[allow(dead_code, reason = "Standalone probes omit batch conversion")]
     pub(super) fn thumbnail_selection_button(&self) -> glib::WeakRef<gtk::MenuButton> {
         self.thumbnail_strip.selection_button()

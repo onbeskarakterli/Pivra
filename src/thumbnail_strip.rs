@@ -1,5 +1,5 @@
 //! TH-04/05 stable cells and bounded, viewport-prioritized thumbnail work.
-use super::{CELL_HEIGHT, CELL_WIDTH};
+use super::{CELL_HEIGHT, CELL_WIDTH, Visibility};
 use gtk::{gdk, gio, glib, prelude::*};
 use pivra::{
     image_cache::{FileKey, texture_cost},
@@ -11,13 +11,23 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 #[path = "thumbnail_strip/selection.rs"]
 mod selection;
 #[path = "thumbnail_strip/sizing.rs"]
 mod sizing;
 use sizing::{display_cost, display_size};
+
+fn scroll_distance(dx: f64, dy: f64, unit: gdk::ScrollUnit) -> f64 {
+    let delta = if dx.abs() > f64::EPSILON { dx } else { dy };
+    let wheel_multiplier = if unit == gdk::ScrollUnit::Wheel {
+        2.
+    } else {
+        1.
+    };
+    delta * 48. * wheel_multiplier
+}
 
 const BUDGET: usize = 16 * 1024 * 1024;
 const LIMIT: usize = 64;
@@ -65,6 +75,7 @@ struct Inner {
     mark_count: gtk::Label,
     select_mode: glib::WeakRef<gtk::ToggleButton>,
     selection_button: glib::WeakRef<gtk::MenuButton>,
+    visibility: RefCell<Weak<Visibility>>,
     clear_marks: glib::WeakRef<gio::SimpleAction>,
     click_modifiers: Cell<Option<(usize, gdk::ModifierType)>>,
     initial: Cell<Option<usize>>,
@@ -121,6 +132,7 @@ impl ThumbnailStrip {
             mark_count,
             select_mode: glib::WeakRef::new(),
             selection_button: glib::WeakRef::new(),
+            visibility: RefCell::default(),
             clear_marks: glib::WeakRef::new(),
             click_modifiers: Cell::new(None),
             initial: Cell::new(None),
@@ -182,12 +194,12 @@ impl ThumbnailStrip {
             });
         let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let weak = Rc::downgrade(&inner);
-        wheel.connect_scroll(move |_, dx, dy| {
+        wheel.connect_scroll(move |wheel, dx, dy| {
             if let Some(i) = weak.upgrade() {
                 i.initial.set(None);
                 let adj = i.scroller.hadjustment();
-                let delta = if dx.abs() > f64::EPSILON { dx } else { dy };
-                adj.set_value((adj.value() + delta * 48.).clamp(
+                let delta = scroll_distance(dx, dy, wheel.unit());
+                adj.set_value((adj.value() + delta).clamp(
                     adj.lower(),
                     (adj.upper() - adj.page_size()).max(adj.lower()),
                 ));
@@ -340,6 +352,22 @@ impl ThumbnailStrip {
         &self.0.scroller
     }
 
+    pub(super) fn bind_visibility(&self, visibility: &Rc<Visibility>) {
+        self.0.visibility.replace(Rc::downgrade(visibility));
+    }
+
+    pub(crate) fn watch_popup(&self, popup: &gtk::Popover) {
+        if let Some(visibility) = self.0.visibility.borrow().upgrade() {
+            visibility.watch_popup(popup);
+        }
+    }
+
+    pub(crate) fn close_popups(&self) {
+        if let Some(visibility) = self.0.visibility.borrow().upgrade() {
+            visibility.close_popups();
+        }
+    }
+
     pub(super) fn bind_selection_controls(
         &self,
         select: &gtk::ToggleButton,
@@ -347,6 +375,17 @@ impl ThumbnailStrip {
     ) {
         self.0.select_mode.set(Some(select));
         self.0.selection_button.set(Some(menu));
+        let weak = Rc::downgrade(&self.0);
+        // GtkToggleButton updates active in its clicked class handler.
+        // set_active() alone (as used by Clear Selection) never clicks.
+        select.connect_clicked(move |toggle| {
+            if !toggle.is_active()
+                && let Some(inner) = weak.upgrade()
+                && let Some(clear) = inner.clear_marks.upgrade()
+            {
+                clear.activate(None);
+            }
+        });
     }
 
     pub(crate) fn selection_button(&self) -> glib::WeakRef<gtk::MenuButton> {

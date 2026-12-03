@@ -148,7 +148,8 @@ pub(crate) fn install(
     controls.prepend(&selection);
     controls.prepend(mark_count);
     controls.prepend(&select_mode);
-    controls.prepend(&row::sort_button());
+    let sort = row::sort_button();
+    controls.prepend(&sort);
     controls.prepend(&filter);
     let filtered = thumbnails.clone();
     filter.connect_selected_notify(move |filter| {
@@ -195,9 +196,23 @@ pub(crate) fn install(
         closed: Cell::new(false),
         layout: RefCell::new(None),
         shown: Cell::new(false),
+        popups: RefCell::default(),
+        open_popups: Cell::new(0),
         timeout: RefCell::new(None),
         listener: RefCell::new(None),
     });
+    thumbnails.bind_visibility(&state);
+    if let Some(popup) = sort.popover() {
+        state.watch_popup(&popup);
+    }
+    // GtkDropDown owns its native popup widget, without a popover getter.
+    let mut child = filter.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(popup) = widget.downcast::<gtk::Popover>() {
+            state.watch_popup(&popup);
+        }
+    }
     let weak = Rc::downgrade(&state);
     strip.connect_unmap(move |_| {
         if let Some(state) = weak.upgrade() {
@@ -206,8 +221,11 @@ pub(crate) fn install(
         }
     });
     let weak = Rc::downgrade(&state);
-    let listener: Rc<dyn Fn(bool)> = Rc::new(move |_| {
+    let listener: Rc<dyn Fn(bool)> = Rc::new(move |enabled| {
         if let Some(state) = weak.upgrade() {
+            if !enabled {
+                state.close_popups();
+            }
             state.cancel();
             state.render(state.pinned.get() || state.near.get());
             // Enabled also changes the height of the interaction region.
@@ -425,6 +443,7 @@ pub(crate) fn install(
     let closing = state.clone();
     window.connect_close_request(move |_| {
         closing.closed.set(true);
+        closing.close_popups();
         closing.disconnect_layout();
         closing.cancel();
         closing.render(false);
@@ -433,6 +452,7 @@ pub(crate) fn install(
     let unmap = state;
     overlay.connect_unmap(move |_| {
         unmap.pointer_y.set(None);
+        unmap.close_popups();
         unmap.disconnect_layout();
         unmap.near.set(false);
         unmap.cancel();
@@ -459,10 +479,47 @@ struct Visibility {
     closed: Cell<bool>,
     layout: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
     shown: Cell<bool>,
+    popups: RefCell<Vec<glib::WeakRef<gtk::Popover>>>,
+    open_popups: Cell<usize>,
     timeout: RefCell<Option<glib::SourceId>>,
     listener: RefCell<Option<PreferenceListener>>,
 }
 impl Visibility {
+    fn watch_popup(self: &Rc<Self>, popup: &gtk::Popover) {
+        self.popups.borrow_mut().push(popup.downgrade());
+        let weak = Rc::downgrade(self);
+        popup.connect_map(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.open_popups.set(state.open_popups.get() + 1);
+                state.cancel();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        popup.connect_unmap(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state
+                    .open_popups
+                    .set(state.open_popups.get().saturating_sub(1));
+                if !state.near.get() && !state.pinned.get() && state.shown.get() {
+                    state.schedule(state.idle_delay());
+                }
+            }
+        });
+    }
+
+    fn close_popups(&self) {
+        for popup in self
+            .popups
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+        {
+            if popup.is_mapped() {
+                popup.popdown();
+            }
+        }
+    }
+
     fn idle_delay(&self) -> u64 {
         1000
     }
@@ -477,7 +534,10 @@ impl Visibility {
         }
     }
     fn render(&self, show: bool) {
-        let show = (show || self.pinned.get() || self.resizing.get())
+        let show = (show
+            || self.pinned.get()
+            || self.resizing.get()
+            || self.open_popups.get() != 0 && self.preference.enabled())
             && self.available
             && !self.closed.get();
         self.shown.set(show);
@@ -600,11 +660,14 @@ impl Visibility {
     }
     fn schedule(self: &Rc<Self>, milliseconds: u64) {
         self.cancel();
+        if self.open_popups.get() != 0 || self.closed.get() {
+            return;
+        }
         let weak = Rc::downgrade(self);
         let id = glib::timeout_add_local_once(Duration::from_millis(milliseconds), move || {
             if let Some(state) = weak.upgrade() {
                 state.timeout.borrow_mut().take();
-                if !state.near.get() && !state.pinned.get() {
+                if state.open_popups.get() == 0 && !state.near.get() && !state.pinned.get() {
                     state.render(false);
                 }
             }

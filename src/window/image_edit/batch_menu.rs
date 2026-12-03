@@ -115,7 +115,16 @@ fn populate(menu: &gtk::Popover, window: &adw::ApplicationWindow, menus: &Rc<Men
     if enabled("clear-thumbnail-selection") {
         add("Clear Selection", "clear-thumbnail-selection");
     }
-    menu.set_child(Some(&content));
+    // Give native popup placement a scrollable minimum on short viewports.
+    // A tall unscrollable menu is dismissed by GTK if the compositor can
+    // allocate neither its full height above nor below the anchor.
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .child(&content)
+        .build();
+    menu.set_child(Some(&scroll));
 }
 
 fn create_menu(window: &adw::ApplicationWindow, name: &str) -> (gtk::Popover, Rc<Menus>) {
@@ -149,11 +158,18 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
                 populate(&popup, &window, &state);
             }
         });
+        button.set_direction(gtk::ArrowType::Up);
         button.set_popover(Some(&menu));
+        view.watch_thumbnail_popup(&menu);
     }
     let strip = view.thumbnail_widget();
     let (menu, state) = create_menu(window, "thumbnail-selection-menu");
     menu.set_parent(strip);
+    view.watch_thumbnail_popup(&menu);
+    if let Some(media) = window.lookup_action("context-media") {
+        let view = view.clone();
+        media.connect_notify_local(Some("state"), move |_, _| view.dismiss_thumbnail_popups());
+    }
     let handle = {
         let menu = menu.downgrade();
         let owner = window.downgrade();

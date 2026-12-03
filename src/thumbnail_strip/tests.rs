@@ -2,6 +2,13 @@
 use super::*;
 use pivra::thumbnail_manager::Permit;
 #[test]
+fn physical_wheel_doubles_distance_without_altering_surface_scroll() {
+    assert_eq!(scroll_distance(0., 1., gdk::ScrollUnit::Wheel), 96.);
+    assert_eq!(scroll_distance(-2., 4., gdk::ScrollUnit::Wheel), -192.);
+    assert_eq!(scroll_distance(0., -0.5, gdk::ScrollUnit::Surface), -24.);
+    assert_eq!(scroll_distance(0.25, 4., gdk::ScrollUnit::Surface), 12.);
+}
+#[test]
 fn admission_cancellation_and_permanent_failures_are_not_retryable() {
     assert!(matches!(provider_failure(Error::Busy), Work::Busy));
     assert!(matches!(

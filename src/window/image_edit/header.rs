@@ -2,7 +2,7 @@
 use adw::prelude::*;
 use gtk::gio;
 
-const OPERATIONS: [(&str, &str, &str, &str); 6] = [
+const OPERATIONS: [(&str, &str, &str, &str); 7] = [
     (
         "object-rotate-right-symbolic",
         "Rotate Clockwise",
@@ -29,9 +29,15 @@ const OPERATIONS: [(&str, &str, &str, &str); 6] = [
     ),
     ("edit-cut-symbolic", "Crop Image", super::CROP, ""),
     ("zoom-fit-best-symbolic", "Resize Image…", super::RESIZE, ""),
+    (
+        "edit-undo-symbolic",
+        "Undo Image Edit",
+        super::undo::ACTION,
+        "",
+    ),
 ];
 
-pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
+pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, gtk::Box) {
     let group = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     group.set_widget_name("image-edit-header");
     group.set_visible(false);
@@ -58,10 +64,24 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
         .build();
     group.append(&buttons);
     group.append(&compact);
+    let saving = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    saving.set_widget_name("image-save-controls");
     let save = gtk::Button::from_icon_name("document-save-symbolic");
+    save.set_widget_name("save-image-button");
     save.set_action_name(Some("win.save-image"));
     save.set_tooltip_text(Some("Save Image"));
-    group.append(&save);
+    saving.append(&save);
+    let save_as_button = gtk::Button::from_icon_name("document-save-as-symbolic");
+    save_as_button.set_widget_name("save-image-as-button");
+    save_as_button.set_action_name(Some("win.save-image-as"));
+    save_as_button.set_tooltip_text(Some("Save As…"));
+    saving.append(&save_as_button);
+    for property in ["visible", "sensitive"] {
+        group
+            .bind_property(property, &saving, property)
+            .sync_create()
+            .build();
+    }
     let files = gio::Menu::new();
     let save_as = gio::Menu::new();
     menu.append_section(None, &save_as);
@@ -69,8 +89,12 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
     let dirty = window
         .lookup_action(super::session::DIRTY)
         .expect("image edit state");
+    let button = save_as_button.downgrade();
     let update_save_as = move |dirty: &gio::Action| {
         let edited = dirty.state().and_then(|state| state.get::<bool>()) == Some(true);
+        if let Some(button) = button.upgrade() {
+            button.set_visible(edited);
+        }
         if edited && save_as.n_items() == 0 {
             save_as.append(Some("Save As…"), Some("win.save-image-as"));
         } else if !edited && save_as.n_items() != 0 {
@@ -82,8 +106,8 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
     files.append(Some("Convert Image…"), Some("win.convert-image"));
     files.append(Some("Discard Changes"), Some("win.discard-image-edits"));
     let file_menu = gtk::MenuButton::builder()
-        .icon_name("document-save-as-symbolic")
-        .tooltip_text("Save As or Convert Image")
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("Image File Actions")
         .name("image-file-actions")
         .menu_model(&files)
         .build();
@@ -139,11 +163,15 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> gtk::Box {
         }
     }
     update();
-    group
+    (group, saving)
 }
 
 pub(super) fn install_state(window: &adw::ApplicationWindow) {
-    for name in ["image-edit-ready", "image-edit-supported"] {
+    for name in [
+        "image-edit-ready",
+        "image-edit-supported",
+        "image-edit-can-undo",
+    ] {
         let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
         action.set_enabled(false);
         window.add_action(&action);

@@ -23,6 +23,9 @@ mod resize;
 mod save;
 #[path = "image_edit/session.rs"]
 pub(super) mod session;
+#[path = "image_edit/undo.rs"]
+mod undo;
+pub(super) use undo::{from_shortcut as undo_from_shortcut, install as install_undo};
 pub(super) const CROP: &str = crop::OPEN;
 pub(super) const RESIZE: &str = resize::ACTION;
 pub(super) const CONVERT: &str = save::CONVERT;

@@ -44,6 +44,25 @@ pub(super) fn run(app: &adw::Application) {
             .paintable()
             .map(|p| (p.intrinsic_width(), p.intrinsic_height()))
     };
+    let pixels = || {
+        let paintable = image.paintable().unwrap();
+        let (width, height) = size().unwrap();
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+        let rendered = owner.renderer().unwrap().render_texture(
+            snapshot.to_node().unwrap(),
+            Some(&gtk::graphene::Rect::new(
+                0.,
+                0.,
+                width as f32,
+                height as f32,
+            )),
+        );
+        let stride = width as usize * 4;
+        let mut bytes = vec![0; stride * height as usize];
+        rendered.download(&mut bytes, stride);
+        bytes
+    };
     let action = |name: &str| owner.lookup_action(name).unwrap();
     wait("source image shown", || {
         owner.is_active() && size() == Some((64, 32))
@@ -100,6 +119,18 @@ pub(super) fn run(app: &adw::Application) {
     wait("wide controls settle before measuring", || {
         buttons.is_mapped() && owner.width() >= 1050
     });
+    let zoom = named("zoom-controls");
+    let scaling = named("display-controls");
+    let keyboard = named("keyboard-shortcuts-button");
+    let saving = named("image-save-controls");
+    let information = named("media-information-button");
+    assert_eq!(zoom.parent().unwrap().first_child().as_ref(), Some(&zoom));
+    assert_eq!(zoom.next_sibling().as_ref(), Some(&scaling));
+    assert_eq!(keyboard.next_sibling().as_ref(), Some(&saving));
+    assert_eq!(saving.next_sibling().as_ref(), Some(&information));
+    assert_eq!(saving.first_child().unwrap(), named("save-image-button"));
+    assert_eq!(saving.last_child().unwrap(), named("save-image-as-button"));
+    assert!(!named("save-image-as-button").is_visible());
     let initial = header.compute_bounds(&owner).unwrap();
     let changes = std::rc::Rc::new(std::cell::Cell::new(0));
     for widget in [&header, &buttons, file_menu.upcast_ref()] {
@@ -162,6 +193,14 @@ pub(super) fn run(app: &adw::Application) {
     wait("R rotates image", || size() == Some((32, 64)));
     development_features::native_key("shift+r");
     wait("Shift+R reverses rotation", || size() == Some((64, 32)));
+    development_features::open_uri(&owner, &other);
+    wait("leave the rotation shortcut's editing session", || {
+        selected(&owner, "other.png") && ready()
+    });
+    development_features::open_uri(&owner, &source);
+    wait("fresh baseline for sequential Undo", || {
+        selected(&owner, "photo.png") && ready()
+    });
 
     action("crop-image").activate(None);
     assert!(layer.is_visible() && !header.is_sensitive());
@@ -198,6 +237,61 @@ pub(super) fn run(app: &adw::Application) {
             .title()
             .is_some_and(|title| title.contains("photo.png *"))
     );
+    let cropped_pixels = pixels();
+    action("resize-image").activate(None);
+    let resize = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|dialog| dialog.downcast::<adw::MessageDialog>().ok())
+        .find(|dialog| dialog.is_visible() && dialog.heading().as_deref() == Some("Resize Image"))
+        .unwrap();
+    widgets(resize.upcast_ref())
+        .into_iter()
+        .find(|widget| widget.widget_name() == "resize-percent")
+        .and_downcast::<gtk::SpinButton>()
+        .unwrap()
+        .set_value(50.);
+    respond(resize, "apply");
+    assert_eq!(size(), Some((16, 16)));
+    let undo_button = widgets(&header)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+        .find(|button| button.tooltip_text().as_deref() == Some("Undo Image Edit"))
+        .unwrap();
+    assert!(undo_button.is_sensitive());
+    undo_button.emit_clicked();
+    assert_eq!(size(), Some((32, 32)));
+    assert_eq!(pixels(), cropped_pixels);
+    action("transform-image").activate(Some(&"horizontal".to_variant()));
+    assert!(undo_button.is_sensitive());
+    undo_button.emit_clicked();
+    assert_eq!(pixels(), cropped_pixels);
+    action("transform-image").activate(Some(&"vertical".to_variant()));
+    undo_button.emit_clicked();
+    assert_eq!(pixels(), cropped_pixels);
+    assert!(named("save-image-as-button").is_visible());
+    // Reproduce the rest of the sequence through the actual window shortcut.
+    wait("viewer focus after resize dialog", || owner.is_active());
+    development_features::native_key("ctrl+z");
+    wait("Ctrl+Z undoes crop", || size() == Some((32, 64)));
+    development_features::native_key("ctrl+z");
+    wait("Ctrl+Z restores clean baseline", || {
+        size() == Some((64, 32))
+            && !action("undo-image-edit").is_enabled()
+            && !named("save-image-as-button").is_visible()
+            && owner
+                .title()
+                .is_some_and(|title| !title.contains("photo.png *"))
+    });
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
+    action("crop-image").activate(None);
+    named("crop-aspect")
+        .downcast::<gtk::DropDown>()
+        .unwrap()
+        .set_selected(2);
+    named("crop-apply")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     let decision = || {
         wait("unsaved-changes dialog is visible", || {
             gtk::Window::list_toplevels().iter().any(|dialog| {
@@ -380,7 +474,15 @@ pub(super) fn run(app: &adw::Application) {
         let choose = child("output-choose-folder")
             .downcast::<gtk::Button>()
             .unwrap();
+        let cancel = child("output-cancel").downcast::<gtk::Button>().unwrap();
         assert_eq!(here.next_sibling().as_ref(), Some(choose.upcast_ref()));
+        assert_eq!(choose.next_sibling().as_ref(), Some(cancel.upcast_ref()));
+        let group = here.parent().and_downcast::<gtk::Box>().unwrap();
+        assert!(group.is_homogeneous() && group.has_css_class("pivra-output-actions"));
+        assert_eq!(group.spacing(), 6);
+        for (button, class) in [(&here, "source"), (&choose, "choose"), (&cancel, "cancel")] {
+            assert!(button.has_css_class(class));
+        }
         assert_eq!(entry.text(), filename);
         assert!(
             widgets(target.upcast_ref())
@@ -399,15 +501,41 @@ pub(super) fn run(app: &adw::Application) {
     development_features::open_uri(&owner, &other);
     respond(decision(), "save-as");
     let (cancelled, _, _, _) = save_dialog("photo.png", "File format: PNG");
-    respond(cancelled, "cancel");
+    widgets(cancelled.upcast_ref())
+        .into_iter()
+        .find(|widget| widget.widget_name() == "output-cancel")
+        .and_downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    wait("stacked Cancel restores edit actions", || {
+        action("save-image-as").is_enabled()
+    });
     assert!(
         owner
             .title()
             .is_some_and(|title| title.starts_with("photo.png * —"))
     );
     action("save-image-as").activate(None);
-    let (_save, entry, here, choose) = save_dialog("photo.png", "File format: PNG");
-    assert!(!here.is_sensitive() && choose.is_sensitive());
+    let (_save, _, here, choose) = save_dialog("photo.png", "File format: PNG");
+    assert!(here.is_sensitive() && choose.is_sensitive());
+    assert_eq!(here.label().as_deref(), Some("Source Folder / Overwrite"));
+    here.emit_clicked();
+    let confirm = dialog("Overwrite Original File?").unwrap();
+    assert_eq!(confirm.default_response().as_deref(), Some("cancel"));
+    assert!(confirm.body().contains("Image Undo"));
+    assert_eq!(
+        confirm
+            .extra_child()
+            .and_downcast::<gtk::Label>()
+            .unwrap()
+            .text(),
+        source.to_string_lossy().as_ref()
+    );
+    respond(confirm, "cancel");
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(action("undo-image-edit").is_enabled());
+    action("save-image-as").activate(None);
+    let (_, entry, here, choose) = save_dialog("photo.png", "File format: PNG");
     entry.set_text("photo.jpg");
     assert!(!here.is_sensitive() && !choose.is_sensitive());
     entry.set_text("photo.png");
@@ -473,6 +601,27 @@ pub(super) fn run(app: &adw::Application) {
     assert_eq!(std::fs::read(&source).unwrap(), original);
     action("discard-image-edits").activate(None);
 
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
+    action("save-image-as").activate(None);
+    let (_, _, here, _) = save_dialog("photo.png", "File format: PNG");
+    here.emit_clicked();
+    let confirm = dialog("Overwrite Original File?").unwrap();
+    let expected = size().unwrap();
+    respond(confirm, "replace");
+    wait(
+        "confirmed Source Folder replacement clears the edit baseline",
+        || {
+            gdk_pixbuf::Pixbuf::from_file(&source)
+                .is_ok_and(|image| (image.width(), image.height()) == expected)
+                && std::fs::read(&source).is_ok_and(|bytes| bytes != original)
+                && ready()
+                && !state(&owner, "image-save-busy")
+                && !state(&owner, "image-edit-dirty")
+                && !action("save-image-as").is_enabled()
+                && !action("undo-image-edit").is_enabled()
+        },
+    );
+
     let jpeg = elsewhere.path().join("source.jpeg");
     std::fs::copy("tests/fixtures/images/no-exif.jpg", &jpeg).unwrap();
     development_features::open_uri(&owner, &jpeg);
@@ -514,6 +663,60 @@ pub(super) fn run(app: &adw::Application) {
             .is_some_and(|title| title.contains("source.bmp *"))
     );
     action("discard-image-edits").activate(None);
+    development_features::open_uri(&owner, &other);
+    wait("photo available for combined Undo", || {
+        selected(&owner, "other.png") && ready()
+    });
+    action("rename-media").activate(None);
+    wait("rename dialog opens", || dialog("Rename media").is_some());
+    let rename = dialog("Rename media").unwrap();
+    widgets(rename.upcast_ref())
+        .into_iter()
+        .find(|widget| widget.widget_name() == "rename-filename")
+        .and_downcast::<gtk::Entry>()
+        .unwrap()
+        .set_text("renamed.png");
+    respond(rename, "rename");
+    let renamed = folder.path().join("renamed.png");
+    wait("rename updates the viewer and file Undo", || {
+        selected(&owner, "renamed.png") && ready() && action("undo").is_enabled()
+    });
+    let baseline = size().unwrap();
+    action("transform-image").activate(Some(&"clockwise".to_variant()));
+    assert_eq!(size(), Some((baseline.1, baseline.0)));
+    let toolbar = named("pivra-header").downcast::<adw::HeaderBar>().unwrap();
+    let entry = gtk::Entry::new();
+    toolbar.pack_start(&entry);
+    entry.set_text("editable text");
+    wait("entry has an allocation and window focus", || {
+        entry.is_mapped() && owner.is_active()
+    });
+    assert!(entry.grab_focus());
+    entry.select_region(0, -1);
+    development_features::native_key("x");
+    wait("GTK native text edit is visible", || entry.text() == "x");
+    development_features::native_key("ctrl+z");
+    wait("GTK entry owns text Undo", || {
+        entry.text() == "editable text"
+    });
+    assert!(renamed.exists() && action("undo-image-edit").is_enabled());
+    toolbar.remove(&entry);
+    let focus = named("wheel-zoom-toggle");
+    assert!(focus.grab_focus());
+    wait("viewer shortcut focus after removing the entry", || {
+        owner.is_active() && gtk::prelude::GtkWindowExt::focus(&owner).as_ref() == Some(&focus)
+    });
+    development_features::native_key("ctrl+z");
+    wait(
+        "image Undo takes priority while rename remains recorded",
+        || size() == Some(baseline) && !action("undo-image-edit").is_enabled(),
+    );
+    assert!(renamed.exists() && action("undo").is_enabled());
+    development_features::native_key("ctrl+z");
+    wait("next Ctrl+Z dispatches existing file Undo", || {
+        other.exists() && !renamed.exists() && selected(&owner, "other.png")
+    });
+
     let video = std::env::args().find(|arg| arg.ends_with(".mp4")).unwrap();
     development_features::open_uri(&owner, std::path::Path::new(&video));
     wait("video retires the editing header", || {

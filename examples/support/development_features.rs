@@ -981,16 +981,13 @@ pub(super) fn zoom_state(app: &adw::Application) {
 pub(super) fn context_menu(app: &adw::Application) {
     fn rows(menu: &gtk::Popover) -> Vec<gtk::Button> {
         let mut result = Vec::new();
-        let content = menu
-            .child()
-            .unwrap()
-            .downcast::<gtk::ScrolledWindow>()
-            .unwrap()
-            .child()
+        let content = menu.child().unwrap();
+        let content = content
+            .downcast_ref::<gtk::ScrolledWindow>()
+            .and_then(|scroll| scroll.child())
             .and_downcast::<gtk::Viewport>()
-            .unwrap()
-            .child()
-            .unwrap();
+            .and_then(|viewport| viewport.child())
+            .unwrap_or(content);
         let mut child = content.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();

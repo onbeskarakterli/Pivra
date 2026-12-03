@@ -759,7 +759,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         let zoom_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         zoom_group.set_widget_name("zoom-controls");
         zoom_group.append(&zoom_toggle);
-        groups.append(&zoom_group);
+        groups.prepend(&zoom_group);
         let wheel_zoom = view.zoom_wheel_state();
         let action = window
             .lookup_action("image-mode")
@@ -1184,7 +1184,6 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         );
         groups.append(&toolbar::slideshow_group(&window));
         utilities.append(&shortcuts::install(&window));
-        utilities.append(&info_button);
         groups
             .bind_property("visible", &info_button, "visible")
             .sync_create()
@@ -1202,7 +1201,11 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         media_sort_action::install(&window, &title, context.clone(), &view);
         batch_operations::install_transfers(&window, context.clone(), &view, &undo);
         compare_view::install(&window, &pages, &view, undo.clone());
-        groups.prepend(&image_edit::header_controls(&window));
+        image_edit::install_undo(&window, &view);
+        let (edit_header, save_controls) = image_edit::header_controls(&window);
+        groups.insert_child_after(&edit_header, Some(&display_group));
+        utilities.append(&save_controls);
+        utilities.append(&info_button);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak_window = window.downgrade();
@@ -1273,7 +1276,7 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
                 )
             {
                 if let Some(window) = weak_window.upgrade() {
-                    gio::prelude::ActionGroupExt::activate_action(&window, "undo", None);
+                    image_edit::undo_from_shortcut(&window);
                 }
                 return glib::Propagation::Stop;
             }

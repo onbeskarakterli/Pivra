@@ -7,7 +7,7 @@ use pivra::{image_edit::Crop, viewing::Geometry};
 use std::{cell::Cell, rc::Rc};
 
 pub(super) const OPEN: &str = "crop-image";
-const CANCEL: &str = "cancel-image-crop";
+pub(super) const CANCEL: &str = "cancel-image-crop";
 
 #[derive(Clone, Copy)]
 struct Selection {

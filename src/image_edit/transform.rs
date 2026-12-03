@@ -5,12 +5,15 @@ mod crop;
 pub use crop::Crop;
 #[path = "export.rs"]
 pub mod export;
+#[path = "history.rs"]
+pub mod history;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Edit {
     pub turns: u8,
     pub mirror: bool,
     pub crop: Option<Crop>,
+    pub resize: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +69,7 @@ impl Edit {
                 Self {
                     turns: (self.turns + if clockwise { 1 } else { 3 }) % 4,
                     crop,
+                    resize: self.resize.map(|(w, h)| (h, w)),
                     ..self
                 }
             }
@@ -78,14 +82,66 @@ impl Edit {
                 turns: (self.turns + 2) % 4,
                 mirror: !self.mirror,
                 crop,
+                ..self
             },
             Operation::Reset => Self::default(),
         }
     }
 
     pub fn size(self, source: (i32, i32)) -> (i32, i32) {
+        self.resize.unwrap_or_else(|| self.pixel_size(source))
+    }
+
+    fn pixel_size(self, source: (i32, i32)) -> (i32, i32) {
         self.crop
             .map_or_else(|| self.oriented_size(source), Crop::size)
+    }
+
+    pub fn resized(mut self, size: export::Size, source: (i32, i32)) -> Self {
+        if size.valid() {
+            let dimensions = (size.0, size.1);
+            self.resize = (dimensions != self.pixel_size(source)).then_some(dimensions);
+        }
+        self
+    }
+
+    pub fn cropped(mut self, bounds: Crop, source: (i32, i32)) -> Self {
+        let displayed = self.size(source);
+        if bounds == Crop::full(displayed)
+            || bounds.x < 0
+            || bounds.y < 0
+            || bounds.width <= 0
+            || bounds.height <= 0
+            || bounds.x.saturating_add(bounds.width) > displayed.0
+            || bounds.y.saturating_add(bounds.height) > displayed.1
+        {
+            return self;
+        }
+        let original = self
+            .crop
+            .unwrap_or_else(|| Crop::full(self.oriented_size(source)));
+        // Map the visible edit back to complete source pixels. Export still
+        // samples the original texture only once, at the edited output size.
+        let axis = |start: i32, length: i32, pixels: i32, shown: i32| {
+            let shown = i64::from(shown);
+            let pixels = i64::from(pixels);
+            let lo = i64::from(start) * pixels / shown;
+            let hi = (i64::from(start + length) * pixels + shown - 1) / shown;
+            (lo as i32, (hi - lo) as i32)
+        };
+        let (x, width) = axis(bounds.x, bounds.width, original.width, displayed.0);
+        let (y, height) = axis(bounds.y, bounds.height, original.height, displayed.1);
+        let crop = Crop {
+            x: original.x + x,
+            y: original.y + y,
+            width,
+            height,
+        };
+        self.crop = (crop != Crop::full(self.oriented_size(source))).then_some(crop);
+        if self.resize.is_some() {
+            self = self.resized(export::Size(bounds.width, bounds.height), source);
+        }
+        self
     }
 
     pub fn oriented_size(self, (width, height): (i32, i32)) -> (i32, i32) {
@@ -125,6 +181,34 @@ mod tests {
             clockwise_after_mirror.apply(Operation::Reset, (41, 65)),
             original
         );
+    }
+
+    #[test]
+    fn resize_composes_with_a_crop_in_display_coordinates_and_rotation() {
+        let image = (64, 32);
+        let half = Edit::default().resized(export::Size(32, 16), image);
+        let crop = half.cropped(
+            Crop {
+                x: 4,
+                y: 1,
+                width: 10,
+                height: 5,
+            },
+            image,
+        );
+        assert_eq!(
+            crop.crop,
+            Some(Crop {
+                x: 8,
+                y: 2,
+                width: 20,
+                height: 10
+            })
+        );
+        assert_eq!(crop.size(image), (10, 5));
+        assert_eq!(crop.apply(Operation::Clockwise, image).size(image), (5, 10));
+        assert_eq!(crop.cropped(Crop::full((10, 5)), image), crop);
+        assert_eq!(half.resized(export::Size(64, 32), image), Edit::default());
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub(super) struct ImageView {
     requested: Rc<RefCell<Option<PathBuf>>>,
     decoded_key: Rc<RefCell<Option<pivra::image_cache::FileKey>>>,
     edit_revision: Rc<Cell<u64>>,
-    saved_edit: Rc<Cell<pivra::image_edit::Edit>>,
+    edit_history: Rc<RefCell<pivra::image_edit::history::History>>,
     prefetch: Rc<RefCell<preload::State>>,
     phase: Rc<Cell<Phase>>,
     animation_generation: Rc<Cell<u64>>,
@@ -396,7 +396,7 @@ impl ImageView {
             requested: Rc::default(),
             decoded_key: Rc::default(),
             edit_revision: Rc::default(),
-            saved_edit: Rc::default(),
+            edit_history: Rc::default(),
             filter,
             zoom_wheel,
             transform,
@@ -695,27 +695,46 @@ impl ImageView {
     pub(super) fn edit_image(&self, op: pivra::image_edit::Operation) {
         if let Some((texture, previous)) = self.edit_source() {
             let edit = previous.apply(op, (texture.width(), texture.height()));
-            if edit != previous {
-                self.present_edit(&texture, edit, |center| op.map_center(center));
-            }
+            self.apply_edit(&texture, previous, edit, |center| op.map_center(center));
         }
     }
 
     #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
     pub(super) fn crop_image(&self, bounds: pivra::image_edit::Crop) {
-        if let Some((texture, mut edit)) = self.edit_source() {
-            let source = (texture.width(), texture.height());
-            let existing = edit
-                .crop
-                .unwrap_or_else(|| pivra::image_edit::Crop::full(edit.oriented_size(source)));
-            if bounds != pivra::image_edit::Crop::full(existing.size()) {
-                edit.crop = Some(pivra::image_edit::Crop {
-                    x: existing.x + bounds.x,
-                    y: existing.y + bounds.y,
-                    ..bounds
-                });
+        if let Some((texture, previous)) = self.edit_source() {
+            let edit = previous.cropped(bounds, (texture.width(), texture.height()));
+            self.apply_edit(&texture, previous, edit, |_| (0.5, 0.5));
+        }
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
+    pub(super) fn resize_image(&self, size: pivra::image_edit::export::Size) {
+        if let Some((texture, previous)) = self.edit_source() {
+            let edit = previous.resized(size, (texture.width(), texture.height()));
+            self.apply_edit(&texture, previous, edit, |center| center);
+        }
+    }
+
+    #[allow(dead_code, reason = "Standalone view probes omit image-edit actions")]
+    pub(super) fn undo_edit(&self) {
+        if let Some((texture, _)) = self.edit_source() {
+            let previous = self.edit_history.borrow_mut().undo();
+            if let Some(edit) = previous {
                 self.present_edit(&texture, edit, |_| (0.5, 0.5));
             }
+        }
+    }
+
+    fn apply_edit(
+        &self,
+        texture: &gtk::gdk::Texture,
+        previous: pivra::image_edit::Edit,
+        edit: pivra::image_edit::Edit,
+        map_center: impl FnOnce((f64, f64)) -> (f64, f64),
+    ) {
+        if edit != previous {
+            self.edit_history.borrow_mut().record(previous, edit);
+            self.present_edit(texture, edit, map_center);
         }
     }
 
@@ -756,8 +775,8 @@ impl ImageView {
         if self.edit_revision.get() != revision {
             return false;
         }
-        self.saved_edit.set(edit);
-        self.set_edit_dirty(false);
+        self.edit_history.borrow_mut().establish(edit);
+        self.sync_edit_state(edit);
         true
     }
 
@@ -766,26 +785,41 @@ impl ImageView {
         reason = "Standalone view probes omit window editing actions"
     )]
     pub(super) fn discard_edits(&self) {
-        self.saved_edit.set(Default::default());
-        self.edit_image(pivra::image_edit::Operation::Reset);
-        self.set_edit_dirty(false);
+        let baseline = self.edit_history.borrow().baseline();
+        self.edit_history.borrow_mut().establish(baseline);
+        if let Some((texture, edit)) = self.edit_source()
+            && edit != baseline
+        {
+            self.present_edit(&texture, baseline, |_| (0.5, 0.5));
+        } else {
+            self.sync_edit_state(baseline);
+        }
     }
 
-    fn set_edit_dirty(&self, dirty: bool) {
-        if let Some(window) = self.window.upgrade()
-            && let Some(action) = window
-                .lookup_action("image-edit-dirty")
+    fn sync_edit_state(&self, edit: pivra::image_edit::Edit) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let (dirty, undo) = {
+            let history = self.edit_history.borrow();
+            (edit != history.baseline(), history.can_undo())
+        };
+        for (name, value) in [("image-edit-dirty", dirty), ("image-edit-can-undo", undo)] {
+            if let Some(action) = window
+                .lookup_action(name)
                 .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_state(&dirty.to_variant());
+                && action.state().and_then(|state| state.get::<bool>()) != Some(value)
+            {
+                action.set_state(&value.to_variant());
+            }
         }
     }
 
     fn reset_edit_tracking(&self) {
         self.edit_revision
             .set(self.edit_revision.get().wrapping_add(1));
-        self.saved_edit.set(Default::default());
-        self.set_edit_dirty(false);
+        self.edit_history.borrow_mut().establish(Default::default());
+        self.sync_edit_state(Default::default());
     }
 
     fn present_edit(
@@ -822,7 +856,7 @@ impl ImageView {
         self.picture.set_overflow(gtk::Overflow::Hidden);
         self.picture.set_content_fit(gtk::ContentFit::Fill);
         self.picture.set_paintable(Some(&paintable));
-        self.set_edit_dirty(edit != self.saved_edit.get());
+        self.sync_edit_state(edit);
     }
 
     #[allow(dead_code)] // Some standalone view probes never display a non-image selection.

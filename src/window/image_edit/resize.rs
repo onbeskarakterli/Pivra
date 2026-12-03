@@ -1,4 +1,4 @@
-//! Native size controls. Pixel processing starts only after an explicit export.
+//! Native size controls for applying a non-destructive edit or exporting a PNG.
 
 use super::super::{ImageView, undo::Undo};
 use adw::prelude::*;
@@ -32,10 +32,14 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
             Some(&format!("Original size · {w} × {h} px")),
         );
         dialog.set_destroy_with_parent(true);
-        dialog.add_responses(&[("cancel", "Cancel"), ("export", "Export PNG")]);
+        dialog.add_responses(&[
+            ("cancel", "Cancel"),
+            ("export", "Export PNG"),
+            ("apply", "Apply"),
+        ]);
         dialog.set_close_response("cancel");
-        dialog.set_default_response(Some("export"));
-        dialog.set_response_appearance("export", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("apply"));
+        dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let width = gtk::SpinButton::with_range(1., f64::from(export::MAX_EDGE), 1.);
         width.set_widget_name("resize-width");
@@ -112,6 +116,10 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
                 }
                 let valid = source_supported && size.valid();
                 dialog.set_response_enabled("export", valid);
+                dialog.set_response_enabled(
+                    "apply",
+                    valid && (size.0, size.1) != (original.0, original.1),
+                );
                 estimate.set_text(&if valid {
                     format!("Output · {} × {} px", size.0, size.1)
                 } else {
@@ -131,11 +139,19 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         let input = std::cell::RefCell::new(Some((source, texture, edit)));
         let parent = window.downgrade();
         let notify = undo.clone();
+        let revision = view.edit_revision();
+        let view = view.clone();
         dialog.connect_response(None, move |_, response| {
             let Some((source, texture, edit)) = input.borrow_mut().take() else {
                 return;
             };
-            if response == "export"
+            let size = Size(width.value_as_int(), height.value_as_int());
+            if !source_supported || !size.valid() || view.edit_revision() != revision {
+                return;
+            }
+            if response == "apply" && (size.0, size.1) != (original.0, original.1) {
+                view.resize_image(size);
+            } else if response == "export"
                 && let Some(parent) = parent.upgrade()
             {
                 super::save::choose(
@@ -143,7 +159,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
                     source,
                     texture,
                     edit,
-                    Size(width.value_as_int(), height.value_as_int()),
+                    size,
                     export::Format::Png,
                     notify.clone(),
                 );

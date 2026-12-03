@@ -7,14 +7,14 @@ use std::{
     time::Duration,
 };
 
-pub(super) struct Menus {
+pub(in super::super) struct Menus {
     root: glib::WeakRef<gtk::Popover>,
     child: RefCell<Option<glib::WeakRef<gtk::Popover>>>,
     pending: RefCell<Option<glib::SourceId>>,
     generation: Cell<u64>,
 }
 impl Menus {
-    pub(super) fn new(root: &gtk::Popover, window: &adw::ApplicationWindow) -> Rc<Self> {
+    pub(in super::super) fn new(root: &gtk::Popover, window: &adw::ApplicationWindow) -> Rc<Self> {
         let state = Rc::new(Self {
             root: root.downgrade(),
             child: RefCell::new(None),
@@ -54,8 +54,14 @@ impl Menus {
         let closing = state.clone();
         window.connect_destroy(move |_| {
             closing.close();
-            if let Some(root) = closing.root.upgrade() {
-                root.unparent();
+            if let Some(root) = closing.root.upgrade()
+                && let Some(parent) = root.parent()
+            {
+                if let Ok(button) = parent.downcast::<gtk::MenuButton>() {
+                    button.set_popover(None::<&gtk::Popover>);
+                } else {
+                    root.unparent();
+                }
             }
         });
         state
@@ -99,7 +105,7 @@ impl Menus {
             child.popdown();
         }
     }
-    pub(super) fn close(&self) {
+    pub(in super::super) fn close(&self) {
         self.close_child();
         if let Some(root) = self.root.upgrade() {
             root.popdown();

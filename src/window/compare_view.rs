@@ -150,7 +150,9 @@ struct Compare {
     permit: RefCell<Option<DecodePermit>>,
     active: Cell<bool>,
     paused: glib::WeakRef<gtk::MediaFile>,
+    pair: RefCell<Option<[PathBuf; 2]>>,
     pair_available: Cell<bool>,
+    checking_pair: Cell<bool>,
     available: Cell<bool>,
 }
 
@@ -185,6 +187,45 @@ impl Compare {
         self.selected
             .set_enabled(self.pair_available.get() && !busy);
         self.close.set_enabled(busy);
+    }
+
+    fn set_pair(self: &Rc<Self>, pair: Option<[PathBuf; 2]>) {
+        if *self.pair.borrow() == pair {
+            return;
+        }
+        self.pair.replace(pair);
+        self.pair_available.set(false);
+        self.check_pair();
+    }
+
+    fn check_pair(self: &Rc<Self>) {
+        if self.checking_pair.get() {
+            return;
+        }
+        let Some(paths) = self.pair.borrow().clone() else {
+            return;
+        };
+        self.checking_pair.set(true);
+        let source = paths.clone();
+        let check = gio::spawn_blocking(move || {
+            source.iter().all(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+                    && !image_view::animated_source(path)
+            })
+        });
+        let owner = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let eligible = check.await.unwrap_or(false);
+            if let Some(owner) = owner.upgrade() {
+                owner.checking_pair.set(false);
+                if owner.pair.borrow().as_ref() == Some(&paths) {
+                    owner.pair_available.set(eligible);
+                    owner.refresh();
+                } else {
+                    owner.check_pair();
+                }
+            }
+        });
     }
 
     fn reset(&self) {
@@ -397,18 +438,22 @@ pub(super) fn install(
         permit: RefCell::default(),
         active: Cell::new(false),
         paused: glib::WeakRef::new(),
+        pair: RefCell::default(),
         pair_available: Cell::new(false),
+        checking_pair: Cell::new(false),
         available: Cell::new(false),
     });
     let update_view = view.clone();
-    let update = move |compare: &Compare, window: &adw::ApplicationWindow| {
+    let update = move |compare: &Rc<Compare>, window: &adw::ApplicationWindow| {
         let ordinary = !slideshow::active(window);
         compare
             .available
             .set(ordinary && current_photo(window).is_some());
-        compare
-            .pair_available
-            .set(ordinary && selected_pair(&update_view).is_some());
+        compare.set_pair(if ordinary {
+            selected_pair(&update_view)
+        } else {
+            None
+        });
         compare.refresh();
     };
     // The catalog identity signal already closes stale popup menus. It also
@@ -446,7 +491,9 @@ pub(super) fn install(
         let Some(window) = weak.upgrade().filter(|window| !slideshow::active(window)) else {
             return;
         };
-        let Some(paths) = selected_pair(&selection_view) else {
+        let Some(paths) = selected_pair(&selection_view).filter(|paths| {
+            state.pair_available.get() && state.pair.borrow().as_ref() == Some(paths)
+        }) else {
             return;
         };
         context_menu::dismiss(&window);

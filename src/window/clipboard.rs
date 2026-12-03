@@ -10,8 +10,53 @@ use std::{
 };
 
 pub(super) const PATH: &str = "copy-file-path";
+pub(super) const PATHS: &str = "copy-selected-paths";
 pub(super) const FILES: &str = "copy-files";
 pub(super) const IMAGE: &str = "copy-image";
+
+fn path_text(paths: &[PathBuf]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut payload = String::new();
+    for path in paths {
+        let path = path
+            .to_str()
+            .filter(|text| path.is_absolute() && !text.contains(['\n', '\r']))?;
+        if !payload.is_empty() {
+            payload.push('\n');
+        }
+        payload.push_str(path);
+    }
+    Some(payload)
+}
+
+fn install_paths(window: &adw::ApplicationWindow, view: &ImageView, notify: &Rc<Undo>) {
+    let action = gio::SimpleAction::new(PATHS, None);
+    action.set_enabled(false);
+    if let Some(clear) = window.lookup_action("clear-thumbnail-selection") {
+        let action = action.downgrade();
+        let selection = view.clone();
+        clear.connect_notify_local(Some("state"), move |_, _| {
+            if let Some(action) = action.upgrade() {
+                action.set_enabled(path_text(&selection.marked_thumbnails()).is_some());
+            }
+        });
+    }
+    let owner = window.downgrade();
+    let view = view.clone();
+    let notify = notify.clone();
+    action.connect_activate(move |_, _| {
+        if let Some(window) = owner.upgrade() {
+            let paths = view.marked_thumbnails();
+            if let Some(text) = path_text(&paths) {
+                window.clipboard().set_text(&text);
+                notify.notify(&format!("{} paths copied", paths.len()));
+            }
+        }
+    });
+    window.add_action(&action);
+}
 
 fn payloads(files: &[gio::File]) -> (String, String) {
     let uris: Vec<_> = files.iter().map(|file| file.uri()).collect();
@@ -49,6 +94,7 @@ pub(super) fn install(
     view: &ImageView,
     notifications: &Rc<Undo>,
 ) {
+    install_paths(window, view, notifications);
     for name in [PATH, FILES, IMAGE] {
         let action = gio::SimpleAction::new(name, None);
         action.set_enabled(name != IMAGE);
@@ -115,6 +161,28 @@ pub(super) fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_paths_keep_catalog_order_and_reject_ambiguous_names() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let files = [
+            PathBuf::from("/tmp/çekim #1.png"),
+            PathBuf::from("/tmp/second.mp4"),
+        ];
+        assert_eq!(
+            path_text(&files).as_deref(),
+            Some("/tmp/çekim #1.png\n/tmp/second.mp4")
+        );
+        for bad in [
+            PathBuf::from("relative"),
+            PathBuf::from("/tmp/one\ntwo"),
+            PathBuf::from("/tmp/one\rtwo"),
+            PathBuf::from(OsStr::from_bytes(b"/tmp/\xff")),
+        ] {
+            assert!(path_text(&[files[0].clone(), bad]).is_none());
+        }
+        assert!(path_text(&[]).is_none());
+    }
 
     #[test]
     fn file_clipboard_payloads_keep_uri_encoding_order_and_copy_intent() {

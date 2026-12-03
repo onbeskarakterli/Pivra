@@ -1869,18 +1869,61 @@ pub(super) fn multi_selection(app: &adw::Application) {
         let mode = widget(&window, "thumbnail-select-mode")
             .downcast::<gtk::ToggleButton>()
             .unwrap();
-        let direct = widget(&window, "thumbnail-batch-convert")
-            .downcast::<gtk::Button>()
+        assert!(
+            !widgets(window.upcast_ref())
+                .iter()
+                .any(|w| w.widget_name() == "thumbnail-batch-convert")
+        );
+        let actions = widget(&window, "thumbnail-selection-actions")
+            .downcast::<gtk::MenuButton>()
             .unwrap();
+        let popup = actions.popover().unwrap();
         let batch = window.lookup_action("convert-selected-images").unwrap();
-        assert!(mode.is_mapped() && !direct.is_mapped() && !batch.is_enabled());
+        let compare = window.lookup_action("compare-selected-images").unwrap();
+        assert!(mode.is_mapped() && !actions.is_mapped() && !batch.is_enabled());
         mode.emit_clicked();
         assert!(mode.is_active());
         click(0, &[]);
         wait(
-            "selection mode shows the direct batch button for two photos",
-            || count.text() == "2 selected" && direct.is_mapped() && batch.is_enabled(),
+            "explicit selection marks only the first clicked thumbnail",
+            || count.text() == "1 selected",
         );
+        assert!(!compare.is_enabled() && !batch.is_enabled());
+        click(2, &[]);
+        wait("selection menu is available for two photos", || {
+            count.text() == "2 selected"
+                && actions.is_mapped()
+                && batch.is_enabled()
+                && compare.is_enabled()
+        });
+        let find = |menu: &gtk::Popover, name: &str| {
+            widgets(menu.upcast_ref())
+                .into_iter()
+                .find(|widget| widget.widget_name() == name)
+        };
+        actions.popup();
+        wait("Compare Images shown from two explicit marks", || {
+            popup.is_mapped() && find(&popup, "context-action-compare-selected-images").is_some()
+        });
+        find(&popup, "context-action-compare-selected-images")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let comparison = widget(&window, "image-comparison");
+        wait("shared menu invokes existing comparison", || {
+            comparison.is_mapped()
+        });
+        let paths: Vec<_> = widgets(&comparison)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+            .filter_map(|label| label.tooltip_text())
+            .collect();
+        assert!(paths[0].ends_with("1.png") && paths[1].ends_with("3-photo.png"));
+        native_key("Escape");
+        wait("comparison restores the same marked photos", || {
+            !comparison.is_mapped() && compare.is_enabled()
+        });
         click(1, &[]);
         wait("a mixed selection is marked", || {
             count.text() == "3 selected"
@@ -1890,12 +1933,12 @@ pub(super) fn multi_selection(app: &adw::Application) {
             .downcast::<gtk::DropDown>()
             .unwrap();
         filter.set_selected(2);
-        assert!(!direct.get_visible() && !batch.is_enabled());
+        assert!(!actions.get_visible() && !batch.is_enabled());
         filter.set_selected(1);
-        assert!(direct.get_visible() && count.text() == "2 selected" && batch.is_enabled());
+        assert!(actions.get_visible() && count.text() == "2 selected" && batch.is_enabled());
         let sort = window.lookup_action("media-sort").unwrap();
         sort.activate(Some(&"name-desc".to_variant()));
-        assert!(count.text() == "2 selected" && batch.is_enabled() && direct.get_visible());
+        assert!(count.text() == "2 selected" && batch.is_enabled() && actions.get_visible());
         sort.activate(Some(&"name-asc".to_variant()));
         filter.set_selected(0);
         assert_eq!(count.text(), "3 selected");
@@ -1926,7 +1969,8 @@ pub(super) fn multi_selection(app: &adw::Application) {
             });
             assert_eq!(count.text(), "3 selected");
             assert!(selected(&window, "3-photo.png"));
-            let clear = widget(&window, "context-action-clear-thumbnail-selection");
+            assert!(find(&menu, "context-action-compare-selected-images").is_none());
+            let clear = find(&menu, "context-action-clear-thumbnail-selection").unwrap();
             let escape = format!(
                 "({})",
                 gtk::accelerator_get_label(gtk::gdk::Key::Escape, gtk::gdk::ModifierType::empty())
@@ -1936,7 +1980,8 @@ pub(super) fn multi_selection(app: &adw::Application) {
                     label.widget_name() == "context-menu-shortcut" && label.text() == escape
                 })
             }));
-            let row = widget(&window, "context-action-convert-selected-images")
+            let row = find(&menu, "context-action-convert-selected-images")
+                .unwrap()
                 .downcast::<gtk::Button>()
                 .unwrap();
             assert!(row.is_sensitive());
@@ -1956,9 +2001,18 @@ pub(super) fn multi_selection(app: &adw::Application) {
             window.is_active()
         });
         assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 1);
-        assert!(direct.is_mapped() && direct.is_sensitive());
-        direct.emit_clicked();
-        wait("direct Batch Convert opens options", || {
+        assert!(actions.is_mapped() && actions.is_sensitive());
+        actions.popup();
+        wait("blue checkmark menu opens for mixed selection", || {
+            popup.is_mapped()
+        });
+        assert!(find(&popup, "context-action-compare-selected-images").is_none());
+        let row = find(&popup, "context-action-convert-selected-images")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        row.emit_clicked();
+        wait("blue checkmark Batch Convert opens options", || {
             chooser(&window).is_some()
         });
         let dialog = chooser(&window)
@@ -2240,7 +2294,7 @@ pub(super) fn multi_selection(app: &adw::Application) {
     }
     if std::env::args().any(|arg| arg == "--check-compare-selected") {
         let compare = window.lookup_action("compare-selected-images").unwrap();
-        assert!(compare.is_enabled());
+        wait("two still candidates verified", || compare.is_enabled());
         compare.activate(None);
         let root = widget(&window, "image-comparison");
         wait("comparison started for marked photos", || root.is_mapped());

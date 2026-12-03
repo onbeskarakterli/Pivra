@@ -58,7 +58,7 @@ pub(super) fn install(
     header::install_state(window);
     session::install(window, view, undo, title, context);
     batch::install(window, view, undo);
-    batch_menu::install(window, view.thumbnail_widget());
+    batch_menu::install(window, view);
     crop::install(window, view);
     resize::install(window, view, undo);
     save::install(window, view, undo);

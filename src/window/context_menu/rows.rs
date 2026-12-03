@@ -71,8 +71,10 @@ pub(in super::super) fn action_button(
     target: Option<&str>,
 ) -> gtk::Button {
     let source = window.lookup_action(name).expect("existing menu action");
-    let checked = target.is_some() || source.state().is_some_and(|v| v.get::<bool>().is_some());
-    let role = if target.is_some() {
+    let state = source.state();
+    let radio = target.is_some() && state.as_ref().is_some_and(|value| value.str().is_some());
+    let checked = radio || state.is_some_and(|value| value.get::<bool>().is_some());
+    let role = if radio {
         gtk::AccessibleRole::MenuItemRadio
     } else if checked {
         gtk::AccessibleRole::MenuItemCheckbox
@@ -120,7 +122,7 @@ pub(in super::super) fn action_button(
     button
 }
 
-pub(super) fn action(
+pub(in super::super) fn action(
     window: &adw::ApplicationWindow,
     menus: &Rc<Menus>,
     label: &str,

@@ -570,8 +570,8 @@ impl ImageView {
     }
 
     #[allow(dead_code, reason = "Standalone probes omit batch conversion")]
-    pub(super) fn thumbnail_batch_button(&self) -> glib::WeakRef<gtk::Button> {
-        self.thumbnail_strip.batch_button()
+    pub(super) fn thumbnail_selection_button(&self) -> glib::WeakRef<gtk::MenuButton> {
+        self.thumbnail_strip.selection_button()
     }
 
     #[allow(dead_code, reason = "Standalone probes omit batch commands")]

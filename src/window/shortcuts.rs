@@ -222,7 +222,7 @@ pub(super) fn menu_hint(
         ("transform-image", Some("counterclockwise")) => Some("rotate-back"),
         ("video-loop-start", _) if !slideshow => Some("segment-start"),
         ("video-loop-end", _) if !slideshow => Some("segment-end"),
-        ("rename-media", _) if !slideshow => Some("rename"),
+        ("rename-media" | "batch-rename", _) if !slideshow => Some("rename"),
         ("trash-selected", _) if !slideshow => Some("trash"),
         ("undo", _) => Some("undo"),
         ("context-slideshow", _) if !slideshow => Some("slideshow"),
@@ -237,6 +237,7 @@ pub(super) fn menu_hint(
     }
 
     let protected = match action {
+        "select-all-thumbnails" => "Select All",
         "choose-media" => {
             let app = window.application()?;
             return app

@@ -9,7 +9,7 @@ use std::{cell::RefCell, path::Path, rc::Rc};
 #[path = "context_menu/rows.rs"]
 pub(super) mod rows;
 #[path = "context_menu/submenu.rs"]
-mod submenu;
+pub(super) mod submenu;
 
 // Selection identity, not title notifications, determines whether an open menu
 // has become obsolete. Folder reconciliation also updates an unchanged title.
@@ -227,7 +227,7 @@ fn populate(
     root.set_child(Some(&content));
 }
 
-fn add_submenu<'a>(
+pub(super) fn add_submenu<'a>(
     content: &gtk::Box,
     window: &adw::ApplicationWindow,
     menus: &Rc<submenu::Menus>,

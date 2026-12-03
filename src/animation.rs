@@ -467,12 +467,21 @@ enum AnimationKind {
 /// Glycin's first frame delay still determines whether playback is possible.
 fn animation_kind(path: &std::path::Path) -> Option<AnimationKind> {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let open = || {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        file.metadata().ok()?.is_file().then_some(file)
+    };
     let ext = path.extension()?.to_str()?;
     if ext.eq_ignore_ascii_case("gif") {
         return Some(AnimationKind::Gif);
     }
     if ext.eq_ignore_ascii_case("webp") {
-        let mut file = std::fs::File::open(path).ok()?;
+        let mut file = open()?;
         let mut header = [0u8; 21];
         file.read_exact(&mut header).ok()?;
         // Extended WebP declares animation in VP8X feature bit 1.
@@ -488,7 +497,7 @@ fn animation_kind(path: &std::path::Path) -> Option<AnimationKind> {
     if !ext.eq_ignore_ascii_case("png") && !ext.eq_ignore_ascii_case("apng") {
         return None;
     }
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = open()?;
     let mut signature = [0u8; 8];
     file.read_exact(&mut signature).ok()?;
     if signature != [137, 80, 78, 71, 13, 10, 26, 10] {

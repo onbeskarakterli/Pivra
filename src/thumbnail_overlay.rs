@@ -54,7 +54,6 @@ mod row;
     unused_imports,
     reason = "Standalone media probes omit the context menu"
 )]
-pub(crate) use row::SELECTION_ACTIONS;
 #[path = "thumbnail_strip.rs"]
 #[allow(dead_code)] // Standalone ImageView probes exercise only subsets of window integration.
 mod strip;
@@ -145,9 +144,7 @@ pub(crate) fn install(
     mark_count.add_css_class("pivra-thumbnail-mark-count");
     let selection = row::selection_button(mark_count);
     let select_mode = row::select_toggle();
-    let batch = row::batch_button();
-    thumbnails.bind_selection_controls(&select_mode, &batch);
-    controls.prepend(&batch);
+    thumbnails.bind_selection_controls(&select_mode, &selection);
     controls.prepend(&selection);
     controls.prepend(mark_count);
     controls.prepend(&select_mode);

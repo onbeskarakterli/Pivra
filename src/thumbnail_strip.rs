@@ -64,7 +64,7 @@ struct Inner {
     marks: RefCell<selection::Selection>,
     mark_count: gtk::Label,
     select_mode: glib::WeakRef<gtk::ToggleButton>,
-    batch_button: glib::WeakRef<gtk::Button>,
+    selection_button: glib::WeakRef<gtk::MenuButton>,
     clear_marks: glib::WeakRef<gio::SimpleAction>,
     click_modifiers: Cell<Option<(usize, gdk::ModifierType)>>,
     initial: Cell<Option<usize>>,
@@ -120,7 +120,7 @@ impl ThumbnailStrip {
             marks: RefCell::default(),
             mark_count,
             select_mode: glib::WeakRef::new(),
-            batch_button: glib::WeakRef::new(),
+            selection_button: glib::WeakRef::new(),
             clear_marks: glib::WeakRef::new(),
             click_modifiers: Cell::new(None),
             initial: Cell::new(None),
@@ -330,8 +330,7 @@ impl ThumbnailStrip {
             let Some(inner) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            inner.marks.borrow_mut().all(&inner.visible_paths());
-            inner.redraw_marks();
+            inner.select_all();
             glib::Propagation::Stop
         });
         inner.scroller.add_controller(keys);
@@ -341,13 +340,17 @@ impl ThumbnailStrip {
         &self.0.scroller
     }
 
-    pub(super) fn bind_selection_controls(&self, select: &gtk::ToggleButton, batch: &gtk::Button) {
+    pub(super) fn bind_selection_controls(
+        &self,
+        select: &gtk::ToggleButton,
+        menu: &gtk::MenuButton,
+    ) {
         self.0.select_mode.set(Some(select));
-        self.0.batch_button.set(Some(batch));
+        self.0.selection_button.set(Some(menu));
     }
 
-    pub(crate) fn batch_button(&self) -> glib::WeakRef<gtk::Button> {
-        self.0.batch_button.clone()
+    pub(crate) fn selection_button(&self) -> glib::WeakRef<gtk::MenuButton> {
+        self.0.selection_button.clone()
     }
 
     pub(super) fn selection_label(&self) -> &gtk::Label {
@@ -358,8 +361,11 @@ impl ThumbnailStrip {
         reason = "Standalone probes omit the window selection action"
     )]
     pub(crate) fn install_selection_action(&self, window: &impl IsA<gio::ActionMap>) {
-        let clear =
-            gio::SimpleAction::new_stateful("clear-thumbnail-selection", None, &0u64.to_variant());
+        let clear = gio::SimpleAction::new_stateful(
+            "clear-thumbnail-selection",
+            None,
+            &(0u64, 0u64).to_variant(),
+        );
         clear.set_enabled(false);
         self.0.clear_marks.set(Some(&clear));
         let weak = Rc::downgrade(&self.0);
@@ -373,6 +379,14 @@ impl ThumbnailStrip {
             }
         });
         window.add_action(&clear);
+        let all = gio::SimpleAction::new("select-all-thumbnails", None);
+        let weak = Rc::downgrade(&self.0);
+        all.connect_activate(move |_, _| {
+            if let Some(inner) = weak.upgrade() {
+                inner.select_all();
+            }
+        });
+        window.add_action(&all);
     }
     #[allow(dead_code, reason = "Standalone probes omit batch actions")]
     pub(crate) fn marked_paths(&self) -> Vec<PathBuf> {
@@ -642,19 +656,26 @@ impl Inner {
         self.mark_count.set_visible(count > 1);
         if let Some(clear) = self.clear_marks.upgrade() {
             clear.set_enabled(marks.has_marks());
-            let revision = clear.state().and_then(|v| v.get::<u64>()).unwrap_or(0);
-            clear.set_state(&revision.wrapping_add(1).to_variant());
+            let (revision, _) = clear
+                .state()
+                .and_then(|v| v.get::<(u64, u64)>())
+                .unwrap_or_default();
+            clear.set_state(&(revision.wrapping_add(1), count as u64).to_variant());
         }
+    }
+
+    fn select_all(&self) {
+        self.marks.borrow_mut().all(&self.visible_paths());
+        self.redraw_marks();
     }
 
     fn dispatch_click(&self, index: usize, modifiers: gdk::ModifierType) {
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
-        let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK)
-            || !shift
-                && self
-                    .select_mode
-                    .upgrade()
-                    .is_some_and(|toggle| toggle.is_active());
+        let selecting = self
+            .select_mode
+            .upgrade()
+            .is_some_and(|toggle| toggle.is_active());
+        let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK) || !shift && selecting;
         let (path, button, active) = {
             let entries = self.entries.borrow();
             let Some(entry) = entries
@@ -678,7 +699,11 @@ impl Inner {
             self.marks.borrow_mut().modify(
                 &path,
                 &self.visible_paths(),
-                active.as_deref(),
+                if selecting && !shift {
+                    None
+                } else {
+                    active.as_deref()
+                },
                 control,
                 shift,
             );

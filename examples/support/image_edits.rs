@@ -731,14 +731,45 @@ pub(super) fn run_favorites(app: &adw::Application) {
         list.is_mapped() && status.label() == "No folders or supported media" && size() == 0
     });
     back.emit_clicked();
-    row("Empty")
-        .next_sibling()
-        .unwrap()
-        .next_sibling()
-        .and_downcast::<gtk::Button>()
-        .unwrap()
-        .emit_clicked();
+    let request_removal = || {
+        row("Empty")
+            .next_sibling()
+            .unwrap()
+            .next_sibling()
+            .and_downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        let confirm = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|dialog| dialog.downcast::<adw::MessageDialog>().ok())
+                .find(|dialog| {
+                    dialog.is_visible() && dialog.heading().as_deref() == Some("Remove Favorite?")
+                })
+        };
+        wait("bookmark removal asks for confirmation", || {
+            confirm().is_some()
+        });
+        let dialog = confirm().unwrap();
+        assert!(dialog.body().contains(empty.path().to_str().unwrap()));
+        assert!(dialog.body().contains("will remain on disk"));
+        dialog
+    };
+    let cancelled = request_removal();
+    cancelled.response("cancel");
+    cancelled.close();
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), document);
+    let removed = request_removal();
+    removed.response("remove");
+    removed.close();
+    assert!(empty.path().is_dir());
     assert_eq!(std::fs::read_to_string(&store).unwrap().lines().count(), 1);
+    wait("bookmark removal announces the change", || {
+        widgets(window.upcast_ref())
+            .iter()
+            .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
+            .any(|label| label.text() == "Favorite removed")
+    });
     row(photos.path().file_name().unwrap().to_str().unwrap()).emit_clicked();
     wait(
         "favorite root lists its immediate folder and one media file",

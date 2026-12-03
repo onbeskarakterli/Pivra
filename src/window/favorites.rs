@@ -149,6 +149,7 @@ pub(super) fn install(
     rows.set_selection_mode(gtk::SelectionMode::None);
     rows.add_css_class("boxed-list");
     let window = window.downgrade();
+    let undo = undo.clone();
     FAVORITES.with(|store| {
         rows.bind_model(Some(store), move |item| {
             let record = item
@@ -186,15 +187,12 @@ pub(super) fn install(
             let remove = gtk::Button::from_icon_name("list-remove-symbolic");
             remove.add_css_class("flat");
             remove.set_tooltip_text(Some("Remove Favorite"));
+            let owner = window.clone();
+            let notify = undo.clone();
             remove.connect_clicked(move |_| {
-                FAVORITES.with(|store| {
-                    if let Some((index, _)) =
-                        items(store).find(|(_, favorite)| favorite.uri == item.uri)
-                    {
-                        store.remove(index);
-                        save(store);
-                    }
-                })
+                if let Some(window) = owner.upgrade() {
+                    confirm_removal(&window, &item, &notify);
+                }
             });
             for control in [&open, &edit, &remove] {
                 row.append(control);
@@ -210,6 +208,41 @@ pub(super) fn install(
         .build();
     content.append(&scroll);
     (preference, stack)
+}
+
+fn confirm_removal(window: &adw::ApplicationWindow, favorite: &Favorite, notify: &Rc<Undo>) {
+    let path = gio::File::for_uri(&favorite.uri)
+        .path()
+        .expect("local bookmark");
+    let dialog = adw::MessageDialog::new(
+        Some(window),
+        Some("Remove Favorite?"),
+        Some(&format!(
+            "{}\n{}\n\nOnly the favorite entry will be removed. The folder and its contents will remain on disk.",
+            favorite.label,
+            path.display()
+        )),
+    );
+    dialog.set_destroy_with_parent(true);
+    dialog.set_modal(true);
+    dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("cancel"));
+    let favorite = favorite.clone();
+    let notify = notify.clone();
+    dialog.connect_response(None, move |_, response| {
+        if response == "remove" {
+            FAVORITES.with(|store| {
+                if let Some((index, _)) = items(store).find(|(_, item)| item == &favorite) {
+                    store.remove(index);
+                    save(store);
+                    notify.notify("Favorite removed");
+                }
+            });
+        }
+    });
+    dialog.present();
 }
 
 fn rename_label(window: &adw::ApplicationWindow, favorite: &Favorite) {

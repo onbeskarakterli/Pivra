@@ -123,14 +123,19 @@ pub(super) fn run(app: &adw::Application) {
         buttons.last_child().as_ref(),
         Some(convert_button.upcast_ref())
     );
-    let file_menu = named("image-file-actions")
-        .downcast::<gtk::MenuButton>()
-        .unwrap();
+    assert!(
+        !widgets(&header)
+            .iter()
+            .any(|widget| widget.widget_name() == "image-file-actions")
+    );
     let compact = widgets(&header)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::MenuButton>().ok())
         .find(|menu| menu.tooltip_text().as_deref() == Some("Edit Image"))
         .unwrap();
+    assert_eq!(header.first_child().as_ref(), Some(&buttons));
+    assert_eq!(buttons.next_sibling().as_ref(), Some(compact.upcast_ref()));
+    assert_eq!(header.last_child().as_ref(), Some(compact.upcast_ref()));
     fn labels_in_model(model: &gio::MenuModel) -> Vec<String> {
         let mut labels = Vec::new();
         for index in 0..model.n_items() {
@@ -151,22 +156,28 @@ pub(super) fn run(app: &adw::Application) {
     for (width, narrow) in [(1100, false), (810, true)] {
         owner.set_default_size(width, 720);
         wait("expected wide or compact image-edit layout", || {
-            compact.is_mapped() == narrow && buttons.is_mapped() != narrow && file_menu.is_mapped()
+            compact.is_mapped() == narrow && buttons.is_mapped() != narrow
         });
-        let file_actions = labels(&file_menu);
-        assert!(!file_actions.iter().any(|label| label == "Convert Image…"));
-        assert!(
-            labels(&compact)
-                .iter()
-                .any(|label| label == "Convert Image…")
-        );
+        let commands = labels(&compact);
+        for expected in [
+            "Rotate Clockwise",
+            "Rotate Counterclockwise",
+            "Flip Horizontally",
+            "Flip Vertically",
+            "Crop Image",
+            "Resize Image…",
+            "Convert Image…",
+        ] {
+            assert!(
+                commands.iter().any(|command| command == expected),
+                "missing compact action {expected}"
+            );
+        }
         assert_eq!(convert_button.is_mapped(), !narrow);
-        assert!(
-            !file_actions
-                .iter()
-                .chain(labels(&compact).iter())
-                .any(|label| label.contains("Export Image") || label.contains("Save As"))
-        );
+        assert!(commands.iter().all(|label| !matches!(
+            label.as_str(),
+            "Export Image" | "Save As…" | "Discard Changes"
+        )));
     }
     owner.set_default_size(1100, 720);
     wait("wide controls settle before measuring", || {
@@ -217,14 +228,12 @@ pub(super) fn run(app: &adw::Application) {
         "full-width editing controls allocated after leaving compact mode",
         || {
             buttons.is_mapped()
-                && header.width()
-                    >= buttons.measure(gtk::Orientation::Horizontal, -1).0
-                        + file_menu.measure(gtk::Orientation::Horizontal, -1).0
+                && header.width() >= buttons.measure(gtk::Orientation::Horizontal, -1).0
         },
     );
     let initial = header.compute_bounds(&owner).unwrap();
     let changes = std::rc::Rc::new(std::cell::Cell::new(0));
-    for widget in [&header, &buttons, file_menu.upcast_ref()] {
+    for widget in [&header, &buttons, compact.upcast_ref()] {
         for property in ["visible", "sensitive", "opacity"] {
             let changes = changes.clone();
             widget.connect_notify_local(Some(property), move |_, _| changes.set(changes.get() + 1));
@@ -487,7 +496,11 @@ pub(super) fn run(app: &adw::Application) {
         .find(|gesture| gesture.button() == 3)
         .unwrap();
     action("transform-image").activate(Some(&"clockwise".to_variant()));
-    assert!(labels(&file_menu).iter().any(|label| label == "Save As…"));
+    assert!(
+        labels(&compact)
+            .iter()
+            .any(|label| label == "Discard Changes")
+    );
     assert!(labels(&compact).iter().any(|label| label == "Save As…"));
     right_click.emit_by_name::<()>("pressed", &[&1i32, &30f64, &30f64]);
     let menu = widgets(image.upcast_ref())

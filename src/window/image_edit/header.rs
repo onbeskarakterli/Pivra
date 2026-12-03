@@ -90,10 +90,8 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, g
             .sync_create()
             .build();
     }
-    let files = gio::Menu::new();
-    let save_as = gio::Menu::new();
-    menu.append_section(None, &save_as);
-    files.append_section(None, &save_as);
+    let changes = gio::Menu::new();
+    menu.append_section(None, &changes);
     let dirty = window
         .lookup_action(super::session::DIRTY)
         .expect("image edit state");
@@ -103,22 +101,15 @@ pub(in super::super) fn install(window: &adw::ApplicationWindow) -> (gtk::Box, g
         if let Some(button) = button.upgrade() {
             button.set_visible(edited);
         }
-        if edited && save_as.n_items() == 0 {
-            save_as.append(Some("Save As…"), Some("win.save-image-as"));
-        } else if !edited && save_as.n_items() != 0 {
-            save_as.remove_all();
+        if edited && changes.n_items() == 0 {
+            changes.append(Some("Save As…"), Some("win.save-image-as"));
+            changes.append(Some("Discard Changes"), Some("win.discard-image-edits"));
+        } else if !edited && changes.n_items() != 0 {
+            changes.remove_all();
         }
     };
     update_save_as(&dirty);
     dirty.connect_notify_local(Some("state"), move |dirty, _| update_save_as(dirty));
-    files.append(Some("Discard Changes"), Some("win.discard-image-edits"));
-    let file_menu = gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
-        .tooltip_text("Image File Actions")
-        .name("image-file-actions")
-        .menu_model(&files)
-        .build();
-    group.append(&file_menu);
     let narrow = {
         let buttons = buttons.downgrade();
         let compact = compact.downgrade();

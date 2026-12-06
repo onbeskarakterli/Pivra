@@ -112,7 +112,11 @@ pub(super) fn close(window: &adw::ApplicationWindow) {
     }
 }
 
-pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
+pub(super) fn install(
+    window: &adw::ApplicationWindow,
+    view: &ImageView,
+    undo: &Rc<super::super::undo::Undo>,
+) {
     let layer = gtk::DrawingArea::builder()
         .hexpand(true)
         .vexpand(true)
@@ -166,6 +170,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
     });
     let open_state = state.clone();
     let owner = window.downgrade();
+    let notify = undo.clone();
     open.connect_activate(move |_, _| {
         if open_state.selection.get().is_some()
             || owner
@@ -174,7 +179,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView) {
         {
             return;
         }
-        let Some((texture, edit)) = open_state.view.edit_source() else {
+        let Some((texture, edit)) = super::editable_source(&open_state.view, &notify) else {
             return;
         };
         let source = (texture.width(), texture.height());

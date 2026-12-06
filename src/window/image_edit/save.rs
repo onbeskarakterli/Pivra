@@ -147,15 +147,10 @@ pub(super) fn request(
         finished(false);
         return;
     }
-    let Some((source, texture, edit)) = super::source(window, view) else {
+    let Some((source, texture, edit)) = super::source(window, view, &notify) else {
         finished(false);
         return;
     };
-    if !Size(texture.width(), texture.height()).valid() {
-        notify.notify("Image saving is limited to 24 MP and 32768 pixels per edge");
-        finished(false);
-        return;
-    }
     set(window, BUSY, true);
     let owner = window.downgrade();
     let verified_key = view.edit_key();

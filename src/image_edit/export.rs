@@ -468,6 +468,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_budget_still_applies_to_small_outputs() {
+        assert!(Size(6_000, 4_000).valid());
+        assert!(!Size(6_001, 4_000).valid());
+        assert!(!Size(32_769, 1).valid());
+        assert!(!Size(0, 100).valid());
+
+        // TextureDownloader reads the entire source even for a tiny crop.
+        assert!(!Size(8_000, 6_000).valid());
+        assert!(Size(400, 300).valid());
+    }
+
+    #[test]
     fn original_save_as_format_requires_verified_bytes_and_matching_extension() {
         let temp = tempfile::tempdir().unwrap();
         for (name, fixture, expected) in [

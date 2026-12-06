@@ -20,12 +20,11 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
         if super::crop::active(&window) || super::super::slideshow::active(&window) {
             return;
         }
-        let Some((source, texture, edit)) = super::source(&window, &view) else {
+        let Some((source, texture, edit)) = super::source(&window, &view, &undo) else {
             return;
         };
         let (w, h) = edit.size((texture.width(), texture.height()));
         let original = Size(w, h);
-        let source_supported = Size(texture.width(), texture.height()).valid();
         let dialog = adw::MessageDialog::new(
             Some(&window),
             Some("Resize Image"),
@@ -114,7 +113,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
                 if field != 2 {
                     percent.set_value(f64::from(size.0) * 100. / f64::from(original.0));
                 }
-                let valid = source_supported && size.valid();
+                let valid = size.valid();
                 dialog.set_response_enabled("export", valid);
                 dialog.set_response_enabled(
                     "apply",
@@ -146,7 +145,7 @@ pub(super) fn install(window: &adw::ApplicationWindow, view: &ImageView, undo: &
                 return;
             };
             let size = Size(width.value_as_int(), height.value_as_int());
-            if !source_supported || !size.valid() || view.edit_revision() != revision {
+            if !size.valid() || view.edit_revision() != revision {
                 return;
             }
             if response == "apply" && (size.0, size.1) != (original.0, original.1) {

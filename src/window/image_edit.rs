@@ -42,13 +42,26 @@ pub(super) const OPTIONS: [(&str, &str); 5] = [
     ("reset", "Reset Transformations"),
 ];
 
+fn editable_source(
+    view: &ImageView,
+    notify: &super::undo::Undo,
+) -> Option<(gdk::Texture, pivra::image_edit::Edit)> {
+    let (texture, edit) = view.edit_source()?;
+    if !pivra::image_edit::export::Size(texture.width(), texture.height()).valid() {
+        notify.notify("This image is too large to edit or export. The source limit is 24 MP and 32768 pixels per edge.");
+        return None;
+    }
+    Some((texture, edit))
+}
+
 fn source(
     window: &adw::ApplicationWindow,
     view: &ImageView,
+    notify: &super::undo::Undo,
 ) -> Option<(std::path::PathBuf, gdk::Texture, pivra::image_edit::Edit)> {
     let state = window.lookup_action("context-media")?.state()?;
     let path = gio::File::for_uri(state.str()?).path()?;
-    let (texture, edit) = view.edit_source()?;
+    let (texture, edit) = editable_source(view, notify)?;
     Some((path, texture, edit))
 }
 
@@ -63,12 +76,13 @@ pub(super) fn install(
     session::install(window, view, undo, title, context);
     batch::install(window, view, undo);
     batch_menu::install(window, view);
-    crop::install(window, view);
+    crop::install(window, view, undo);
     resize::install(window, view, undo);
     save::install(window, view, undo);
     let action = gio::SimpleAction::new(TRANSFORM, Some(gtk::glib::VariantTy::STRING));
     let weak = window.downgrade();
     let view = view.clone();
+    let notify = undo.clone();
     action.connect_activate(move |_, target| {
         if weak.upgrade().is_none_or(|window| {
             super::slideshow::active(&window)
@@ -85,7 +99,9 @@ pub(super) fn install(
             Some("reset") => Operation::Reset,
             _ => return,
         };
-        view.edit_image(op);
+        if editable_source(&view, &notify).is_some() {
+            view.edit_image(op);
+        }
     });
     window.add_action(&action);
 }

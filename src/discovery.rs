@@ -2,6 +2,7 @@
 
 use std::{
     fs, io,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -97,6 +98,16 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
     }
 }
 
+// A regular path can be replaced by a FIFO between metadata and open.
+fn open_regular_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x800) // Linux O_NONBLOCK
+        .open(path)?;
+    let metadata = file.metadata()?;
+    Ok(metadata.is_file().then_some(metadata))
+}
+
 fn collect_entries(
     directory: &Path,
     entries: impl Iterator<Item = io::Result<PathBuf>>,
@@ -124,10 +135,7 @@ fn collect_entries(
             if !fs::metadata(&path)?.is_file() {
                 return Ok(None);
             }
-            let file = fs::File::open(&path)?;
-            // No bytes are read; check the descriptor as well as the path.
-            let metadata = file.metadata()?;
-            Ok(metadata.is_file().then_some(metadata))
+            open_regular_metadata(&path)
         };
         match inspect() {
             Ok(Some(metadata)) => {
@@ -153,6 +161,23 @@ fn collect_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fifo_replacing_prechecked_file_is_rejected_without_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        fs::write(&path, b"regular file").unwrap();
+        assert!(fs::metadata(&path).unwrap().is_file());
+        fs::remove_file(&path).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(open_regular_metadata(&path).unwrap().is_none());
+    }
 
     #[test]
     fn cancellation_during_iteration_discards_partial_success() {

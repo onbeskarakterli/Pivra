@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 import unittest
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +69,7 @@ class SourceReview(unittest.TestCase):
                 validation.archive_local(repo, 'HEAD', root / 'invalid.tar.gz')
 
     def test_recipe_separates_local_and_approved_source_modes(self):
-        version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
+        version = '0.2.8'
         commit = 'a'*40
         sha256 = 'b'*64
         archive = f'pivra-{version}.tar.gz'
@@ -100,6 +99,42 @@ class SourceReview(unittest.TestCase):
             self.assertEqual(load().stdout.splitlines(), [f'{archive}::{url}', sha256, '!debug'])
             approval.write_text(config + f"release_url='{url.replace(commit, 'dev')}'\n")
             self.assertIn('immutable GitHub', load().stderr)
+
+    def test_development_recipe_validates_package_and_application_versions_separately(self):
+        for version in ('0.2.9dev', '0.2.9', '0.2.9-dev; false'):
+            with self.assertRaises(ValueError):
+                validation.package_version(version, development=True)
+        self.assertEqual(validation.package_version('0.2.9-dev', True), '0.2.9dev')
+        self.assertEqual(validation.package_version('0.2.8', False), '0.2.8')
+        for mode in ('--approved-source', '--local-candidate'):
+            result = subprocess.run([sys.executable, str(ROOT / 'packaging/arch/validate-release.py'),
+                                     mode, 'a'*40, '--version', '0.2.9-dev'],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('expected a numeric X.Y.Z version', result.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            recipe = root / 'PKGBUILD'
+            shutil.copyfile(ROOT / 'packaging/arch/PKGBUILD', recipe)
+            self.assertEqual(validation.development_recipe(recipe, '0.2.9-dev', '0.2.9dev'),
+                             ('0.2.8', '1'))
+            (root / 'pivra-0.2.9dev.tar.gz').touch()
+            config = f"release_commit='{'a'*40}'\nrelease_sha256='{'b'*64}'\n"
+            candidate = root / 'candidate-source.conf'
+            candidate.write_text(config)
+            source = root / ('Pivra-' + 'a'*40)
+            source.mkdir()
+            manifest = source / 'Cargo.toml'
+            def prepare():
+                return subprocess.run(['bash', '-c',
+                    'source "$1" && _cache_setup() { :; } && cargo() { test "$*" = "fetch --locked"; } && srcdir="$2" prepare',
+                    'check-dev', str(recipe), d], text=True, capture_output=True)
+            manifest.write_text('[package]\nversion="0.2.9-dev"\n')
+            self.assertEqual(prepare().returncode, 0)
+            manifest.write_text('[package]\nversion="0.2.9"\n')
+            self.assertIn('Expected application version 0.2.9-dev', prepare().stderr)
+            candidate.rename(root / 'release-source.conf')
+            self.assertIn('local development configuration required', prepare().stderr)
 
     def test_archive_links_and_traversal_are_rejected(self):
         for name, kind in [('Pivra-'+'a'*40+'/../escape', tarfile.REGTYPE),

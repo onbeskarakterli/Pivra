@@ -89,3 +89,20 @@ helper, exact corresponding sources and license notices. Follow the
 [release workflow](../releases/README.md). Local package builds and verified
 installation are evidence for release review. Publication requires a separate
 approval and result.
+
+### Build an isolated development package
+
+On x86_64 Arch with `base-devel` and the recipe's dependencies installed,
+run the following as a regular user from the development checkout.
+
+```sh
+python3 -B packaging/arch/validate-release.py --local-development "$(git rev-parse HEAD)" --version 0.2.9-dev
+```
+
+This archives the exact committed files, verifies their SHA-256, adapts
+a private copy of that commit's stable recipe, checks `vercmp`, and builds
+`pivra 0.2.9dev-1` with the internal version still `0.2.9-dev`. A successful
+run prints the package path and keeps the metadata, archive and build logs.
+This mode omits the full release test suite and never installs a package.
+The `--approved-source` workflow still requires a numeric stable version
+and an explicitly approved SHA-256.

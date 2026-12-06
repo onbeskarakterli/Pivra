@@ -183,7 +183,7 @@ class ReleasePreflight(unittest.TestCase):
             recipe = Path(d) / 'PKGBUILD'; shutil.copyfile(ROOT / 'packaging/arch/PKGBUILD', recipe)
             result = subprocess.run(['bash', '-c', 'source "$1"', 'test', str(recipe)], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('approved release-source.conf is missing', result.stderr)
+            self.assertIn('approved release-source.conf or isolated candidate-source.conf is required', result.stderr)
 
 
 class ArchOwnershipGate(unittest.TestCase):

@@ -84,10 +84,58 @@ def fields(text):
             result.setdefault(key, []).append(value)
     return result
 
-def verify_srcinfo(text, version, archive_source, sha256, collector_sha256):
+DEVELOPMENT_DOCS = ('V0.2.9_FEATURES.md', 'V0.2.9_PROGRESS.md')
+
+
+def package_version(version, development):
+    pattern = r'[0-9]+\.[0-9]+\.[0-9]+'
+    if not re.fullmatch(pattern + ('-dev' if development else ''), version):
+        raise ValueError('expected X.Y.Z-dev for local development' if development
+                         else 'expected a numeric X.Y.Z version')
+    return version.removesuffix('-dev') + 'dev' if development else version
+
+
+def development_recipe(recipe, version, arch_version):
+    """Adapt only the isolated copy of the exact source's stable recipe."""
+    text = recipe.read_text()
+    stable = re.search(r'^pkgver=([0-9]+\.[0-9]+\.[0-9]+)$', text, re.M)
+    release = re.search(r'^pkgrel=([1-9][0-9]*)$', text, re.M)
+    if stable is None or release is None:
+        raise ValueError('unrecognized source package version or release')
+    changes = (
+        (stable[0] + '\n', f'pkgver={arch_version}\n_app_version={version}\n'),
+        ('source "$_recipe_dir/$_source_config" || { return 1 2>/dev/null || exit 1; }',
+         '''[[ $_source_config == candidate-source.conf ]] || {
+  printf '%s\\n' 'BLOCKED: local development configuration required.' >&2
+  return 1 2>/dev/null || exit 1
+}
+source "$_recipe_dir/$_source_config" || { return 1 2>/dev/null || exit 1; }'''),
+        ('"$source_version" != "$pkgver"', '"$source_version" != "$_app_version"'),
+        ('PKGBUILD version %s does not match Cargo.toml version %s\\n\' "$pkgver"',
+         'Expected application version %s; Cargo.toml version is %s\\n\' "$_app_version"'),
+        ('"PIVRA_V${pkgver}_RELEASE_NOTES.md" "PIVRA_V${pkgver}_RC_VALIDATION.md"',
+         ' '.join(map(shlex.quote, DEVELOPMENT_DOCS))),
+        ('"docs/releases/$doc"', '"docs/development/$doc"'),
+    )
+    for old, new in changes:
+        if text.count(old) != 1:
+            raise ValueError('stable recipe changed; review local development adaptation')
+        text = text.replace(old, new)
+    recipe.write_text(text)
+    return stable[1], release[1]
+
+
+def verify_version_order(candidate, previous, future):
+    for other, expected in ((previous, '1'), (future, '-1')):
+        actual = subprocess.check_output(['vercmp', candidate, other], text=True).strip()
+        if actual != expected:
+            raise ValueError(f'vercmp {candidate} {other}: expected {expected}, got {actual}')
+
+
+def verify_srcinfo(text, version, archive_source, sha256, collector_sha256, pkgrel="1"):
     data = fields(text)
     expected = {'pkgbase': ['pivra'], 'pkgname': ['pivra'], 'pkgver': [version],
-                'pkgrel': ['1'], 'arch': ['x86_64'], 'license': ['GPL-3.0-only'],
+                'pkgrel': [pkgrel], 'arch': ['x86_64'], 'license': ['GPL-3.0-only'],
                 'source': [archive_source, 'collect-licenses.py'],
                 'sha256sums': [sha256, collector_sha256]}
     for key, value in expected.items():
@@ -116,9 +164,10 @@ def run(args, cwd, env, log):
     return stdout
 
 
-def verify_contents(root, source, version, source_sha256, recipe, config_name):
+def verify_contents(root, source, version, source_sha256, recipe, config_name,
+                    app_version=None, pkgrel="1"):
     metadata = fields((root / '.PKGINFO').read_text())
-    for key, value in {'pkgname': ['pivra'], 'pkgver': [version + '-1'], 'arch': ['x86_64'], 'license': ['GPL-3.0-only']}.items():
+    for key, value in {'pkgname': ['pivra'], 'pkgver': [version + '-' + pkgrel], 'arch': ['x86_64'], 'license': ['GPL-3.0-only']}.items():
         if metadata.get(key) != value:
             raise ValueError('package metadata mismatch: ' + key)
     if {p.name for p in (root / 'usr/bin').iterdir()} != {'pivra', 'pivra-thumbnail-factory'}:
@@ -127,7 +176,7 @@ def verify_contents(root, source, version, source_sha256, recipe, config_name):
         raise ValueError('unexpected packaged debug files')
     binary = root / 'usr/bin/pivra'
     subprocess.run(['python3', str(source / 'packaging/linux/verify-video-binary.py'), str(binary)], check=True)
-    if subprocess.check_output([str(binary), '--version'], text=True).strip() != f'Pivra {version}':
+    if subprocess.check_output([str(binary), '--version'], text=True).strip() != f'Pivra {app_version or version}':
         raise ValueError('packaged binary version mismatch')
     helper = root / 'usr/bin/pivra-thumbnail-factory'
     if not helper.is_file() or not os.access(helper, os.X_OK):
@@ -156,9 +205,12 @@ def verify_contents(root, source, version, source_sha256, recipe, config_name):
             raise ValueError('packaged LGPL text differs')
     if digest(root / 'usr/share/licenses/pivra/LICENSE') != digest(source / 'LICENSE'):
         raise ValueError('packaged GPL text differs')
-    for name in (f'PIVRA_V{version}_RELEASE_NOTES.md', f'PIVRA_V{version}_RC_VALIDATION.md'):
-        if digest(docs / name) != digest(source / 'docs/releases' / name):
-            raise ValueError('packaged release document differs: ' + name)
+    doc_group = 'development' if app_version else 'releases'
+    names = DEVELOPMENT_DOCS if app_version else (
+        f'PIVRA_V{version}_RELEASE_NOTES.md', f'PIVRA_V{version}_RC_VALIDATION.md')
+    for name in names:
+        if digest(docs / name) != digest(source / 'docs' / doc_group / name):
+            raise ValueError('packaged document differs: ' + name)
     inventory = json.loads((root / 'usr/share/licenses/pivra/third-party/inventory.json').read_text())
     lock = tomllib.loads((source / 'Cargo.lock').read_text())
     expected = {(p['name'], p['version']) for p in lock['package'] if p.get('source', '').startswith('registry+')}
@@ -184,31 +236,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--local-candidate', metavar='COMMIT', help='Archive this exact local Git commit for testing')
+    mode.add_argument('--local-development', metavar='COMMIT', help='Build an exact local X.Y.Z-dev commit')
     mode.add_argument('--approved-source', metavar='COMMIT', help='Owner-approved GitHub archive commit')
     parser.add_argument('--version', help='Expected X.Y.Z; defaults to the checkout Cargo.toml version')
     parser.add_argument('--sha256', help='Required only for the owner-approved GitHub archive')
     args = parser.parse_args()
     version = args.version or tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
-    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
-        parser.error('expected a numeric X.Y.Z version')
-    commit = args.local_candidate or args.approved_source
+    development = args.local_development is not None
+    local = args.local_candidate or args.local_development
+    try:
+        arch_version = package_version(version, development)
+    except ValueError as error:
+        parser.error(str(error))
+    commit = local or args.approved_source
     require_commit(commit)
     if args.approved_source and not re.fullmatch(r'[0-9a-f]{64}', args.sha256 or ''):
         parser.error('--approved-source requires a 64-character --sha256')
-    if args.local_candidate and args.sha256 is not None:
-        parser.error('--local-candidate computes its own archive checksum')
+    if local and args.sha256 is not None:
+        parser.error('local modes compute their own archive checksum')
     if os.geteuid() == 0:
         parser.error('makepkg must run as an ordinary user')
     required = ['makepkg', 'pacman', 'bsdtar', 'readelf', 'desktop-file-validate']
-    if args.local_candidate:
+    if local:
         required.append('git')
+    if development:
+        required.append('vercmp')
     missing = [p for p in required if not shutil.which(p)]
     if missing:
         parser.exit(77, 'NOT RUN: native Arch tools missing: ' + ', '.join(missing) + '\n')
     work = Path(tempfile.mkdtemp(prefix=f'pivra-{version}-package-'))
     print('Retained validation workspace:', work, flush=True)
-    archive = work / f'pivra-{version}.tar.gz'
-    if args.local_candidate:
+    archive = work / f'pivra-{arch_version}.tar.gz'
+    if local:
         archive_local(ROOT, commit, archive)
         config_name = 'candidate-source.conf'
         url = ''
@@ -229,9 +288,14 @@ def main():
     recipe = work / 'recipe'; recipe.mkdir()
     for name in ('PKGBUILD', 'collect-licenses.py'):
         shutil.copyfile(source / 'packaging/arch' / name, recipe / name)
+    pkgrel = '1'
+    if development:
+        stable, pkgrel = development_recipe(recipe / 'PKGBUILD', version, arch_version)
+        verify_version_order(f'{arch_version}-{pkgrel}', f'{stable}-{pkgrel}',
+                             version.removesuffix('-dev') + '-1')
     shutil.copyfile(archive, recipe / archive.name)
     description = ('Local candidate only. Git archive checksum is not a GitHub release checksum.'
-                   if args.local_candidate else 'Explicit caller source approval; not publication authorization.')
+                   if local else 'Explicit caller source approval; not publication authorization.')
     (recipe / config_name).write_text(
         f"# {description}\nrelease_commit='{commit}'\nrelease_url='{url}'\nrelease_sha256='{sha256}'\n")
     env = dict(os.environ, PKGDEST=str(work / 'packages'), SRCDEST=str(recipe),
@@ -248,20 +312,24 @@ def main():
     run(makepkg + ['--verifysource', '--force'], recipe, env, work / 'verifysource.log')
     info = run(makepkg + ['--printsrcinfo'], recipe, env, work / 'srcinfo.log')
     archive_source = f'{archive.name}::{url}' if url else archive.name
-    verify_srcinfo(info, version, archive_source, sha256, digest(recipe / 'collect-licenses.py'))
+    verify_srcinfo(info, arch_version, archive_source, sha256,
+                   digest(recipe / 'collect-licenses.py'), pkgrel)
     (recipe / '.SRCINFO').write_text(info)
     planned = run(makepkg + ['--packagelist'], recipe, env, work / 'packagelist.log').splitlines()
     packages = [Path(p).resolve() for p in planned if p.strip()]
-    if len(packages) != 1 or not packages[0].is_relative_to(work) or not packages[0].name.startswith(f'pivra-{version}-1-x86_64.pkg.tar.'):
+    if len(packages) != 1 or not packages[0].is_relative_to(work) or not packages[0].name.startswith(f'pivra-{arch_version}-{pkgrel}-x86_64.pkg.tar.'):
         raise ValueError('expected one private pivra package, never pivra-debug or external output')
-    run(makepkg + ['--cleanbuild', '--force', '--check'], recipe, env, work / 'build.log')
+    run(makepkg + ['--cleanbuild', '--force', '--nocheck' if development else '--check'], recipe, env, work / 'build.log')
     package = packages[0]
     listing = run(['bsdtar', '-tf', str(package)], recipe, env, work / 'contents.log')
     if any(PurePosixPath(p).is_absolute() or '..' in PurePosixPath(p).parts for p in listing.splitlines()):
         raise ValueError('unsafe package member path')
     unpacked = work / 'unpacked'; unpacked.mkdir()
     run(['bsdtar', '-xf', str(package), '--no-same-owner', '--no-same-permissions', '-C', str(unpacked)], recipe, env, work / 'extract.log')
-    verify_contents(unpacked, source, version, sha256, recipe, config_name)
+    verify_contents(unpacked, source, arch_version, sha256, recipe, config_name,
+                    version if development else None, pkgrel)
+    if sorted(fields(info)['depends']) != sorted(fields((unpacked / '.PKGINFO').read_text()).get('depend', [])):
+        raise ValueError('package runtime dependencies differ from the recipe')
     subprocess.run(['desktop-file-validate', str(unpacked / 'usr/share/applications/io.github.onbeskarakterli.Pivra.desktop')], check=True)
     print('PASS native makepkg source/.SRCINFO/clean build/contents; package SHA256:', digest(package))
     print('Package:', package)

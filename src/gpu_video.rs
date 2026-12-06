@@ -47,7 +47,20 @@ fn cache() -> &'static Mutex<Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+// Owned by the blocking job so cancellation of the awaiting UI request
+// cannot release capacity while native discovery is still running.
+struct DiscoverySlot<'a>(&'a Mutex<Cache>, Identity);
+
+impl Drop for DiscoverySlot<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pending
+            .remove(&self.1);
+    }
+}
+
 static PROBES: AtomicUsize = AtomicUsize::new(0);
 static STOCK: AtomicUsize = AtomicUsize::new(0);
 static GPU: AtomicUsize = AtomicUsize::new(0);
@@ -138,26 +151,24 @@ pub async fn choose(path: PathBuf, current: impl Fn() -> bool) -> Option<Backend
                 c.entries.push_back(entry);
                 return Some(result);
             }
-            if !c.pending.contains(&key) && ACTIVE.load(Ordering::SeqCst) < 2 {
-                ACTIVE.fetch_add(1, Ordering::SeqCst);
+            if c.pending.len() < 2 && !c.pending.contains(&key) {
                 c.pending.insert(key.clone());
                 break;
             }
         }
         glib::timeout_future(Duration::from_millis(10)).await;
     }
+    let slot = DiscoverySlot(cache(), key);
     let result = gio::spawn_blocking(move || {
         let backend = discover(&path);
-        let unchanged = identity(&path).as_ref() == Some(&key);
+        let unchanged = identity(&path).as_ref() == Some(&slot.1);
         let mut c = cache().lock().unwrap();
-        c.pending.remove(&key);
         if unchanged {
-            c.entries.push_back((key, backend));
+            c.entries.push_back((slot.1.clone(), backend));
             while c.entries.len() > 64 {
                 c.entries.pop_front();
             }
         }
-        ACTIVE.fetch_sub(1, Ordering::SeqCst);
         if unchanged { backend } else { Backend::Stock }
     })
     .await
@@ -209,7 +220,7 @@ pub fn stats() -> Stats {
         pivra::performance::emit("video_live_filters", "observed_count", 0, filters as u64);
     }
     Stats {
-        workers: ACTIVE.load(Ordering::SeqCst),
+        workers: c.pending.len(),
         pending: c.pending.len(),
         cached: c.entries.len(),
         filters,
@@ -352,6 +363,24 @@ fn open_media_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discovery_unwind_releases_the_key_and_worker_capacity() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("video.mp4");
+        std::fs::write(&path, b"controlled discovery").unwrap();
+        let key = identity(&path).unwrap();
+        static TEST_CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        let cache = TEST_CACHE.get_or_init(Default::default);
+        assert!(cache.lock().unwrap().pending.insert(key.clone()));
+        let slot = DiscoverySlot(cache, key);
+        let job = gio::spawn_blocking(move || {
+            let _slot = slot;
+            panic!("controlled discovery worker failure");
+        });
+        assert!(glib::MainContext::new().block_on(job).is_err());
+        assert!(cache.lock().unwrap().pending.is_empty());
+    }
+
     #[test]
     fn identity_tracks_modification_replacement_and_deletion() {
         let dir = tempfile::tempdir().unwrap();

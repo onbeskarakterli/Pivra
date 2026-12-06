@@ -60,7 +60,7 @@ impl MediaCollection {
             }
         }
         self.items
-            .sort_by(|a, b| crate::natural::compare_paths(a.path(), b.path()));
+            .sort_by_cached_key(|item| crate::natural::sort_key(item.path()));
         self.selected = selected.and_then(|p| self.items.iter().position(|i| i.path() == p));
     }
 

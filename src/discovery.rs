@@ -176,7 +176,7 @@ fn collect_entries(
     check_cancelled(cancelled)?;
     {
         let _sort = crate::performance::Span::new("natural_sort");
-        items.sort_unstable_by(|a, b| crate::natural::compare_paths(a.path(), b.path()));
+        items.sort_by_cached_key(|item| crate::natural::sort_key(item.path()));
     }
     crate::performance::emit("catalog_entries", "count", 0, items.len() as u64);
     check_cancelled(cancelled)?;

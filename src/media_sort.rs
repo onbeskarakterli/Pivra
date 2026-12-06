@@ -1,6 +1,10 @@
 //! In-memory media ordering. Folder workers attach metadata already read during discovery.
 use crate::{media::MediaItem, natural};
-use std::{cmp::Ordering, fs::Metadata, time::SystemTime};
+use std::{
+    cmp::{Ordering, Reverse},
+    fs::Metadata,
+    time::SystemTime,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fields {
@@ -61,7 +65,13 @@ impl Order {
     }
 
     pub fn sort(self, items: &mut [MediaItem]) {
-        items.sort_unstable_by(|left, right| self.compare(left, right));
+        match self {
+            Self::NameAscending => items.sort_by_cached_key(|item| natural::sort_key(item.path())),
+            Self::NameDescending => {
+                items.sort_by_cached_key(|item| Reverse(natural::sort_key(item.path())))
+            }
+            _ => items.sort_unstable_by(|left, right| self.compare(left, right)),
+        }
     }
 
     pub fn compare(self, left: &MediaItem, right: &MediaItem) -> Ordering {

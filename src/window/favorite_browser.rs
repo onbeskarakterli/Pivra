@@ -94,10 +94,8 @@ impl Location {
             }
         }
         verify_path(&directory, &path)?;
-        entries.sort_unstable_by(|(dir_a, name_a), (dir_b, name_b)| {
-            dir_b
-                .cmp(dir_a)
-                .then_with(|| pivra::natural::compare_paths(Path::new(name_a), Path::new(name_b)))
+        entries.sort_by_cached_key(|(folder, name)| {
+            (!folder, pivra::natural::sort_key(Path::new(name)))
         });
         Ok(entries
             .into_iter()

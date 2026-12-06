@@ -1,71 +1,27 @@
-//! Locale-independent natural ordering of Linux filename bytes; no filesystem I/O.
+//! Locale-aware display name ordering for local media and favorite folders.
 
-use std::{cmp::Ordering, path::Path};
+use gtk::glib::{self, FilenameCollationKey};
+use std::{cmp::Ordering, ffi::OsString, path::Path};
 
-/// Natural filename first, then exact full-path bytes for identical filenames.
-/// ASCII letters fold only in the primary comparison. Non-ASCII bytes are opaque.
-/// Numeric values use significant length/digits, then (only on primary equality)
-/// the first differing numeric run width. Raw bytes finally break case ties.
+fn display_key(path: &Path) -> (bool, FilenameCollationKey) {
+    let name = glib::filename_display_name(Path::new(path.file_name().unwrap_or(path.as_os_str())));
+    // Nautilus groups dotfiles and backup names starting with '#' last.
+    (
+        name.starts_with(['.', '#']),
+        FilenameCollationKey::from(name),
+    )
+}
+
+/// Build once per entry for catalog sorts. Keep exact path bytes as the final tie-breaker.
+pub fn sort_key(path: &Path) -> (bool, FilenameCollationKey, OsString) {
+    let (sort_last, key) = display_key(path);
+    (sort_last, key, path.as_os_str().to_owned())
+}
+
 pub fn compare_paths(left: &Path, right: &Path) -> Ordering {
-    let a = left
-        .file_name()
-        .unwrap_or(left.as_os_str())
-        .as_encoded_bytes();
-    let b = right
-        .file_name()
-        .unwrap_or(right.as_os_str())
-        .as_encoded_bytes();
-    compare_names(a, b).then_with(|| {
-        left.as_os_str()
-            .as_encoded_bytes()
-            .cmp(right.as_os_str().as_encoded_bytes())
-    })
-}
-
-fn compare_names(a: &[u8], b: &[u8]) -> Ordering {
-    let (mut i, mut j) = (0, 0);
-    let mut width_tie = Ordering::Equal;
-    while i < a.len() && j < b.len() {
-        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
-            let end_a = digit_end(a, i);
-            let end_b = digit_end(b, j);
-            let mut significant_a = i;
-            let mut significant_b = j;
-            while significant_a < end_a && a[significant_a] == b'0' {
-                significant_a += 1;
-            }
-            while significant_b < end_b && b[significant_b] == b'0' {
-                significant_b += 1;
-            }
-            let order = (end_a - significant_a)
-                .cmp(&(end_b - significant_b))
-                .then_with(|| a[significant_a..end_a].cmp(&b[significant_b..end_b]));
-            if order != Ordering::Equal {
-                return order;
-            }
-            width_tie = width_tie.then_with(|| (end_a - i).cmp(&(end_b - j)));
-            i = end_a;
-            j = end_b;
-        } else {
-            let order = a[i].to_ascii_lowercase().cmp(&b[j].to_ascii_lowercase());
-            if order != Ordering::Equal {
-                return order;
-            }
-            i += 1;
-            j += 1;
-        }
-    }
-    (a.len() - i)
-        .cmp(&(b.len() - j))
-        .then(width_tie)
-        .then_with(|| a.cmp(b))
-}
-
-fn digit_end(bytes: &[u8], mut index: usize) -> usize {
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        index += 1;
-    }
-    index
+    display_key(left)
+        .cmp(&display_key(right))
+        .then(left.as_os_str().cmp(right.as_os_str()))
 }
 
 #[cfg(test)]
@@ -123,22 +79,41 @@ mod tests {
     }
 
     #[test]
-    fn ascii_folding_unicode_and_raw_linux_bytes_have_explicit_order() {
+    fn local_display_names_follow_glib_with_hidden_and_backup_names_last() {
+        let names = [
+            "foto10", "FOTO2", "Foto1", "foto2", "ı2", "İ2", "I2", "i2", "ş2", "ç2", "🦀2",
+        ];
+        let mut expected = names;
+        expected.sort_by_cached_key(|name| (FilenameCollationKey::from(*name), *name));
+        assert_eq!(sorted(&names), expected);
         assert_eq!(
-            sorted(&["foto10", "FOTO2", "Foto1", "foto2"]),
-            ["Foto1", "FOTO2", "foto2", "foto10"]
+            sorted(&[
+                "cute10.jpg",
+                "cute2.jpg",
+                "#draft.jpg",
+                ".hidden.jpg",
+                "cute1.jpg",
+                "cute.jpg"
+            ]),
+            ["cute.jpg", "cute1.jpg", "cute2.jpg", "cute10.jpg"]
+                .into_iter()
+                .chain(
+                    sorted(&["#draft.jpg", ".hidden.jpg"])
+                        .iter()
+                        .map(String::as_str)
+                )
+                .collect::<Vec<_>>()
         );
+        let invalid = OsString::from_vec(b"foto\xff2.png".to_vec());
+        let shown = glib::filename_display_name(Path::new(&invalid));
         assert_eq!(
-            sorted(&["ı2", "İ2", "I2", "i2", "ş2", "ç2", "🦀2"]),
-            ["I2", "i2", "ç2", "İ2", "ı2", "ş2", "🦀2"]
+            display_key(Path::new(&invalid)),
+            display_key(Path::new(shown.as_str()))
         );
-        let raw = OsString::from_vec(b"foto\xff2.png".to_vec());
-        let higher = OsString::from_vec(b"foto\xff10.png".to_vec());
-        assert_eq!(
-            compare_paths(Path::new(&raw), Path::new(&higher)),
-            Ordering::Less
+        assert_ne!(
+            compare_paths(Path::new(&invalid), Path::new(shown.as_str())),
+            Ordering::Equal
         );
-        assert_eq!(raw.as_encoded_bytes(), b"foto\xff2.png");
         assert_eq!(
             compare_paths(Path::new("b/same.png"), Path::new("a/same.png")),
             Ordering::Greater

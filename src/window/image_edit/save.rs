@@ -211,7 +211,7 @@ fn confirm_original(
         Some(window),
         Some(heading),
         Some(
-            "This will replace the original image with the edited version. Image Undo cannot restore the previous file contents.",
+            "This will replace the original image with the edited version. Image Undo cannot restore the previous file contents. EXIF metadata and embedded ICC profiles will not be preserved.",
         ),
     );
     let path = gtk::Label::builder()

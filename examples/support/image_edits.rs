@@ -646,6 +646,11 @@ pub(super) fn run(app: &adw::Application) {
     let confirm = dialog("Overwrite Original File?").unwrap();
     assert_eq!(confirm.default_response().as_deref(), Some("cancel"));
     assert!(confirm.body().contains("Image Undo"));
+    assert!(
+        confirm
+            .body()
+            .contains("EXIF metadata and embedded ICC profiles will not be preserved")
+    );
     assert_eq!(
         confirm
             .extra_child()

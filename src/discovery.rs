@@ -76,6 +76,31 @@ pub fn scan_neighbors(opened: &Path, cancelled: &AtomicBool) -> io::Result<ScanR
 
 /// Blocking filesystem work: callers must keep this off the GTK main thread.
 pub fn scan_directory(directory: &Path, cancelled: &AtomicBool) -> io::Result<ScanReport> {
+    scan(directory, cancelled, |_| {})
+}
+
+/// Scan the catalog and collect media aliases, including broken links, for monitoring.
+pub fn scan_watched_directory(
+    directory: &Path,
+    cancelled: &AtomicBool,
+) -> io::Result<(ScanReport, Vec<(PathBuf, PathBuf)>)> {
+    let mut links = Vec::new();
+    let report = scan(directory, cancelled, |path| {
+        if let Ok(target) = fs::read_link(path) {
+            let target = path.with_file_name(target);
+            let target = fs::canonicalize(&target).unwrap_or(target);
+            links.push((path.to_owned(), target));
+        }
+    })?;
+    links.sort();
+    Ok((report, links))
+}
+
+fn scan(
+    directory: &Path,
+    cancelled: &AtomicBool,
+    inspect_link: impl FnMut(&Path),
+) -> io::Result<ScanReport> {
     let _measurement = crate::performance::Span::new("directory_scan_total");
     check_cancelled(cancelled)?;
     let directory = std::path::absolute(directory)?;
@@ -84,6 +109,7 @@ pub fn scan_directory(directory: &Path, cancelled: &AtomicBool) -> io::Result<Sc
         &directory,
         entries.map(|entry| entry.map(|entry| entry.path())),
         cancelled,
+        inspect_link,
     )
 }
 
@@ -112,6 +138,7 @@ fn collect_entries(
     directory: &Path,
     entries: impl Iterator<Item = io::Result<PathBuf>>,
     cancelled: &AtomicBool,
+    mut inspect_link: impl FnMut(&Path),
 ) -> io::Result<ScanReport> {
     let mut items = Vec::new();
     let mut issues = Vec::new();
@@ -130,6 +157,7 @@ fn collect_entries(
         let Some(kind) = candidate_kind(&path) else {
             continue;
         };
+        inspect_link(&path);
         let inspect = || -> io::Result<Option<fs::Metadata>> {
             // Follow file symlinks, but never recurse into a directory/link.
             if !fs::metadata(&path)?.is_file() {
@@ -161,6 +189,27 @@ fn collect_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watched_scan_includes_live_and_broken_media_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = dir.path().join(".target");
+        let alias = dir.path().join("live.jpg");
+        let broken = dir.path().join("broken.png");
+        fs::write(&hidden, b"regular file").unwrap();
+        std::os::unix::fs::symlink(".target", &alias).unwrap();
+        std::os::unix::fs::symlink("missing", &broken).unwrap();
+        std::os::unix::fs::symlink("missing", dir.path().join("skip.txt")).unwrap();
+        let (report, links) = scan_watched_directory(dir.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.collection.items()[0].path(), alias);
+        assert_eq!(report.collection.items().len(), 1);
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].path, broken);
+        assert_eq!(
+            links,
+            vec![(broken, dir.path().join("missing")), (alias, hidden)]
+        );
+    }
 
     #[test]
     fn fifo_replacing_prechecked_file_is_rejected_without_a_writer() {
@@ -195,7 +244,7 @@ mod tests {
                 entry
             });
         assert_eq!(
-            collect_entries(dir.path(), entries, &cancelled)
+            collect_entries(dir.path(), entries, &cancelled, |_| {})
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Interrupted
@@ -223,7 +272,7 @@ mod tests {
                 fs::remove_file(&removed).unwrap();
             }
         });
-        let report = collect_entries(dir.path(), entries, &AtomicBool::new(false)).unwrap();
+        let report = collect_entries(dir.path(), entries, &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(
             report.collection.items(),
             &[MediaItem::new(present, MediaKind::Image)]

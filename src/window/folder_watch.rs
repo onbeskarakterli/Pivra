@@ -147,30 +147,7 @@ impl FolderWatch {
         let job = gio::spawn_blocking(move || {
             drop(waiting);
             let _timing = pivra::performance::Span::new("folder_scan_worker");
-            discovery::scan_directory(&directory, &cancelled).map(|report| {
-                let mut links: Vec<_> = std::fs::read_dir(&directory)
-                    .into_iter()
-                    .flatten()
-                    .take_while(|_| !cancelled.load(Ordering::Relaxed))
-                    .filter_map(|entry| {
-                        let path = entry.ok()?.path();
-                        discovery::candidate_kind(&path)?;
-                        if !std::fs::symlink_metadata(&path).ok()?.is_symlink() {
-                            return None;
-                        }
-                        let target = std::fs::read_link(&path).ok()?;
-                        let target = if target.is_absolute() {
-                            target
-                        } else {
-                            directory.join(target)
-                        };
-                        let target = std::fs::canonicalize(&target).unwrap_or(target);
-                        Some((path, target))
-                    })
-                    .collect();
-                links.sort();
-                (report, links)
-            })
+            discovery::scan_watched_directory(&directory, &cancelled)
         });
         let state = self.clone();
         glib::MainContext::default().spawn_local(async move {

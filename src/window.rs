@@ -680,15 +680,9 @@ pub(super) fn build(app: &adw::Application, settings: &Settings, file: Option<Op
         viewport.prepend(&banner);
         let view = ImageView::new(&window);
         let folder_watch = Rc::new(RefCell::new(None::<Rc<FolderWatch>>));
-        let picture = view
-            .widget()
-            .child()
-            .unwrap()
-            .downcast::<gtk::Picture>()
-            .unwrap();
         fullscreen::install(
             &window,
-            &picture,
+            view.picture(),
             &[header.clone().upcast(), banner.clone().upcast()],
         );
         let menu = gio::Menu::new();

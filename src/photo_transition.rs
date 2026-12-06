@@ -20,8 +20,7 @@ pub struct Transition {
     idle: RefCell<Option<glib::SourceId>>,
 }
 impl Transition {
-    pub fn new(overlay: &gtk::Overlay) -> Rc<Self> {
-        let picture = overlay.child().unwrap().downcast::<gtk::Picture>().unwrap();
+    pub fn new(overlay: &gtk::Overlay, picture: &gtk::Picture) -> Rc<Self> {
         let old = gtk::Picture::new();
         old.set_widget_name("slideshow-photo-transition");
         old.set_content_fit(gtk::ContentFit::Contain);

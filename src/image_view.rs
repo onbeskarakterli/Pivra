@@ -115,7 +115,7 @@ impl ImageView {
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
         overlay.set_child(Some(&picture));
-        let transition = photo_transition::Transition::new(&overlay);
+        let transition = photo_transition::Transition::new(&overlay, &picture);
         // Native GTK media playback is an intentionally small first video
         // milestone. The backend depends on installed media codecs.
         let video = gtk::Picture::new();
@@ -626,6 +626,10 @@ impl ImageView {
     pub(super) fn clear_thumbnail_select(&self) {
         self.thumbnail_strip.clear_on_select();
     }
+    pub(super) fn picture(&self) -> &gtk::Picture {
+        &self.picture
+    }
+
     pub(super) fn widget(&self) -> &gtk::Overlay {
         &self.overlay
     }
@@ -750,7 +754,7 @@ impl ImageView {
     pub(super) fn crop_geometry(&self) -> Option<pivra::viewing::Geometry> {
         let source = self.texture.borrow();
         let texture = source.as_ref()?;
-        let image = actual_paintable::displayed_size(&self.picture, texture);
+        let image = actual_paintable::displayed_size(self.picture(), texture);
         let mode = self
             .mode_action
             .state()
@@ -844,7 +848,7 @@ impl ImageView {
         let mode = ViewMode::from_id(id).unwrap_or(ViewMode::Actual);
         let (w, h) = edit.size((texture.width(), texture.height()));
         self.transform.borrow_mut().reframe(
-            actual_paintable::displayed_size(&self.picture, texture),
+            actual_paintable::displayed_size(self.picture(), texture),
             (f64::from(w), f64::from(h)),
             (
                 f64::from(self.picture.width()),

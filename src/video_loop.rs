@@ -291,6 +291,10 @@ fn available(stream: &gtk::MediaStream) -> bool {
         && stream.error().is_none()
 }
 
+#[allow(
+    dead_code,
+    reason = "Standalone ImageView probes do not install window-level accelerators"
+)]
 pub fn handle_key(
     window: &adw::ApplicationWindow,
     key: gdk::Key,

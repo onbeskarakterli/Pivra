@@ -15,7 +15,7 @@ help:
 	  '  make test        Run Rust tests' \
 	  '  make stage       Stage files under DESTDIR (requires DESTDIR)' \
 	  '  make install     Install already-built files (PREFIX=/usr/local by default)' \
-\t  '  make release-preflight VERSION=X.Y.Z  Audit a release without deleting files'
+	  '  make release-preflight VERSION=X.Y.Z  Audit a release without deleting files'
 
 deps:
 	@bash packaging/linux/dependencies.sh install

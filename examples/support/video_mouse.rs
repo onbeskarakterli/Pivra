@@ -47,11 +47,12 @@ pub(super) fn click(
 
 pub(super) fn run(app: &adw::Application) {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("fixture.mp4");
-    let photo = folder.path().join("photo.png");
+    let path = folder.path().join("2.mp4");
+    let photo = folder.path().join("1.png");
     let video = std::env::args().find(|a| a.ends_with(".mp4")).unwrap();
     std::fs::copy(video, &path).unwrap();
     std::fs::copy("tests/fixtures/images/wide.png", &photo).unwrap();
+    std::fs::copy(&photo, folder.path().join("3-photo.png")).unwrap();
     window::build(
         app,
         &Default::default(),
@@ -167,6 +168,42 @@ pub(super) fn run(app: &adw::Application) {
         .unwrap()
         .activate(Some(&gio::File::for_path(photo).uri().to_variant()));
     photo_presented(&window);
+    wait("three-file stock playback catalog", || {
+        window
+            .title()
+            .is_some_and(|title| title.contains("3 candidates"))
+    });
+    let step = |name| window.lookup_action(name).unwrap().activate(None);
+    for _ in 0..4 {
+        step("next-media");
+        wait("stock video playing from previous photo", || {
+            video.is_mapped() && playing()
+        });
+        step("previous-media");
+        wait("playing video retires to previous photo", || {
+            selected(&window, "1.png") && !video.is_mapped()
+        });
+        photo_presented(&window);
+        step("next-media");
+        wait("stock video playing again", || {
+            video.is_mapped() && playing()
+        });
+        step("next-media");
+        wait("playing video retires to next photo", || {
+            selected(&window, "3-photo.png") && !video.is_mapped()
+        });
+        photo_presented(&window);
+        step("previous-media");
+        wait("stock video playing from next photo", || {
+            video.is_mapped() && playing()
+        });
+        step("previous-media");
+        wait("stock video retires before next iteration", || {
+            selected(&window, "1.png") && !video.is_mapped()
+        });
+        photo_presented(&window);
+    }
+    eprintln!("PASS 12 stock playing-video to photo transitions (8 previous, 4 next)");
     let picture = contents()
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Overlay>().ok())

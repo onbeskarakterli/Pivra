@@ -128,6 +128,13 @@ impl Controls {
         position.set_hexpand(true);
         position.set_draw_value(false);
         position.set_sensitive(false);
+        // A wheel gesture can cross the timeline overlay during media navigation.
+        // Intercept only this scale's implicit GtkRange scroll, leaving deliberate
+        // clicks, drags, keys and the volume scale on their existing paths.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        scroll.connect_scroll(|_, _, _| glib::Propagation::Stop);
+        position.add_controller(scroll);
         let current = stream.clone();
         let guard = updating.clone();
         position.connect_value_changed(move |scale| {

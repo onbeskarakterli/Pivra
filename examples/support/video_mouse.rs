@@ -36,7 +36,11 @@ pub(super) fn click(
                 "--repeat",
                 count,
                 "--delay",
-                "60",
+                if matches!(button, "4" | "5") {
+                    "0"
+                } else {
+                    "60"
+                },
                 button,
             ])
             .status()
@@ -227,5 +231,171 @@ pub(super) fn run(app: &adw::Application) {
     window.close();
     eprintln!(
         "PASS real X11 video single/double click, no stray playback, context menu, keyboard/transport and photo clicks"
+    );
+}
+
+pub(super) fn wheel_boundaries(app: &adw::Application) {
+    let source = std::env::args().find(|arg| arg.ends_with(".mp4")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("1.mp4");
+    let last = dir.path().join("2.mp4");
+    std::fs::copy(&source, &first).unwrap();
+    std::fs::copy(&source, &last).unwrap();
+    let single = tempfile::tempdir().unwrap();
+    let only = single.path().join("only.mp4");
+    std::fs::copy(&source, &only).unwrap();
+    window::build(
+        app,
+        &Default::default(),
+        Some(input::OpenedFile::from_file(&gio::File::for_path(&first)).unwrap()),
+    );
+    let window = app
+        .active_window()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    let video: gtk::Picture = widgets(window.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "video-content")
+        .unwrap()
+        .downcast()
+        .unwrap();
+    let bar = widgets(window.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "video-speed-button")
+        .unwrap()
+        .parent()
+        .unwrap();
+    let controls = widgets(&bar);
+    let timeline = controls
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Scale>())
+        .find(|s| s.adjustment().step_increment() == 0.001)
+        .unwrap();
+    let button = |tip: &str| {
+        controls
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|b| b.tooltip_text().as_deref() == Some(tip))
+            .unwrap()
+    };
+    let play = widgets(&bar)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| {
+            matches!(
+                b.icon_name().as_deref(),
+                Some("media-playback-start-symbolic" | "media-playback-pause-symbolic")
+            )
+        })
+        .unwrap();
+    let playing = || play.icon_name().as_deref() == Some("media-playback-pause-symbolic");
+    let injected = Rc::new(Cell::new(0));
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let count = injected.clone();
+    scroll.connect_scroll(move |_, _, dy| {
+        if dy != 0. {
+            count.set(count.get() + 1);
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(scroll);
+    let implicit = Rc::new(Cell::new(0));
+    let seeks = implicit.clone();
+    timeline.connect_change_value(move |_, _, _| {
+        seeks.set(seeks.get() + 1);
+        glib::Propagation::Proceed
+    });
+    let wheel = |target: &gtk::Widget, button: &str, events: usize| {
+        let before = injected.get();
+        let sent = if events == 100 { 110 } else { events };
+        click(&window, target, button, &sent.to_string());
+        wait("X11 delivered the required number of wheel events", || {
+            injected.get() >= before + events
+        });
+        WidgetExt::display(&window).sync();
+        pump();
+        eprintln!(
+            "WHEEL_INPUT target={} button={button} sent={sent} delivered={}",
+            target.widget_name(),
+            injected.get() - before
+        );
+    };
+    let ready = |name: &str| {
+        let began = Instant::now();
+        wait("expected video playing with ready timeline", || {
+            let ready = selected(&window, name)
+                && video.is_mapped()
+                && timeline.is_mapped()
+                && timeline.is_sensitive()
+                && playing();
+            assert!(
+                ready || began.elapsed() < Duration::from_secs(8),
+                "waiting for {name}: title={:?} video={} timeline={} sensitive={} playing={}",
+                window.title(),
+                video.is_mapped(),
+                timeline.is_mapped(),
+                timeline.is_sensitive(),
+                playing()
+            );
+            ready
+        });
+    };
+    let boundary = |name, direction, action| {
+        ready(name);
+        eprintln!("WHEEL_BOUNDARY {name} button={direction}");
+        wait("catalog boundary action disabled", || {
+            !window.lookup_action(action).unwrap().is_enabled()
+        });
+        let shown = video.paintable().unwrap();
+        let initial = timeline.value();
+        wheel(video.upcast_ref(), direction, 100);
+        assert!(selected(&window, name) && playing());
+        assert_eq!(
+            video.paintable().as_ref(),
+            Some(&shown),
+            "playback session replaced"
+        );
+        assert!(
+            timeline.value() >= initial,
+            "video position moved backwards"
+        );
+        // The timeline overlays the bottom of the picture. Changing the slider
+        // via GTK's implicit scroll handler must not turn wheel input into seeks.
+        let initial = timeline.value();
+        let changes = implicit.get();
+        wheel(timeline.upcast_ref(), direction, 100);
+        assert_eq!(
+            implicit.get(),
+            changes,
+            "implicit GTK range changes sent to video timeline"
+        );
+        assert!(timeline.value() >= initial);
+        assert!(selected(&window, name) && playing());
+        assert_eq!(video.paintable().as_ref(), Some(&shown));
+    };
+    boundary("1.mp4", "4", "previous-media");
+    wheel(video.upcast_ref(), "5", 1);
+    boundary("2.mp4", "5", "next-media");
+    window
+        .lookup_action("open-file")
+        .unwrap()
+        .activate(Some(&gio::File::for_path(only).uri().to_variant()));
+    boundary("only.mp4", "4", "previous-media");
+    boundary("only.mp4", "5", "next-media");
+    click(&window, play.upcast_ref(), "1", "1");
+    wait("paused", || !playing());
+    click(&window, button("Forward 5 seconds").upcast_ref(), "1", "1");
+    wait("explicit seek changed position", || timeline.value() > 0.04);
+    let position = timeline.value();
+    let shown = video.paintable().unwrap();
+    wheel(timeline.upcast_ref(), "4", 100);
+    assert_eq!(timeline.value(), position);
+    assert_eq!(video.paintable().as_ref(), Some(&shown));
+    assert!(!playing());
+    window.close();
+    eprintln!(
+        "PASS {} X11 wheel events, unchanged boundary playback and intentional seeking",
+        injected.get()
     );
 }

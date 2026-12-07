@@ -399,3 +399,88 @@ pub(super) fn wheel_boundaries(app: &adw::Application) {
         injected.get()
     );
 }
+
+pub(super) fn seek_lifecycle(app: &adw::Application) {
+    let source =
+        std::path::PathBuf::from(std::env::args().find(|arg| arg.ends_with(".mp4")).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("1.mp4");
+    let second = dir.path().join("2.webm");
+    std::fs::copy(&source, &first).unwrap();
+    std::fs::copy(source.with_extension("webm"), &second).unwrap();
+    std::fs::copy(
+        "tests/fixtures/images/wide.png",
+        dir.path().join("3-photo.png"),
+    )
+    .unwrap();
+    for cycle in 1..=4 {
+        window::build(
+            app,
+            &Default::default(),
+            Some(input::OpenedFile::from_file(&gio::File::for_path(&second)).unwrap()),
+        );
+        let window = app
+            .active_window()
+            .and_downcast::<adw::ApplicationWindow>()
+            .unwrap();
+        runtime_provenance(&window);
+        let controls = widgets(window.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == "video-speed-button")
+            .unwrap()
+            .parent()
+            .unwrap();
+        let timeline = widgets(&controls)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Scale>().ok())
+            .find(|scale| scale.adjustment().step_increment() == 0.001)
+            .unwrap();
+        let video = widgets(window.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == "video-content")
+            .unwrap()
+            .downcast::<gtk::Picture>()
+            .unwrap();
+        let action = |name| window.lookup_action(name).unwrap().activate(None);
+        let ready = |name| {
+            wait("video timeline and frame after navigation", || {
+                selected(&window, name)
+                    && timeline.is_sensitive()
+                    && video.paintable().is_some_and(|p| p.intrinsic_width() > 0)
+            })
+        };
+        let replace = |direction, name| {
+            let previous = video.paintable().unwrap().downgrade();
+            action(direction);
+            ready(name);
+            wait("retired paintable released", || {
+                previous.upgrade().is_none()
+            });
+        };
+        ready("2.webm");
+        wait("initial catalog", || {
+            window.title().is_some_and(|t| t.contains("3 candidates"))
+        });
+        for target in [0.6, 0.2, 0.8, 0.45, 0.98] {
+            timeline.set_value(target);
+        }
+        replace("previous-media", "1.mp4");
+        timeline.set_value(0.7);
+        replace("next-media", "2.webm");
+        timeline.set_value(0.5);
+        action("next-media");
+        wait("seek followed by next photo", || {
+            selected(&window, "3-photo.png") && !video.is_mapped()
+        });
+        photo_presented(&window);
+        action("previous-media");
+        ready("2.webm");
+        timeline.set_value(0.55);
+        let weak = video.paintable().unwrap().downgrade();
+        window.close();
+        wait("closed video teardown", || weak.upgrade().is_none());
+        eprintln!(
+            "PASS SEEK_LIFECYCLE cycle={cycle} video-video=2 video-photo=1 close-after-seek=1"
+        );
+    }
+}

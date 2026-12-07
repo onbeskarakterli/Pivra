@@ -445,6 +445,10 @@ fn main() {
         video_frame::run_export(&app);
         return;
     }
+    if std::env::args().any(|s| s == "--development-video-seek-lifecycle") {
+        video_mouse::seek_lifecycle(&app);
+        return;
+    }
     if std::env::args().any(|s| s == "--development-video-wheel") {
         video_mouse::wheel_boundaries(&app);
         return;

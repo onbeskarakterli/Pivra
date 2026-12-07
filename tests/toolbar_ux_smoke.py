@@ -13,9 +13,9 @@ from video_gpu.lifecycle import session, run, ROOT
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session',choices=['x11','sway'],required=True)
-    parser.add_argument('--development',choices=['open','info','minimap','layout','navigation','shortcuts','zoom-state','context-menu','slideshow-click','slideshow-effects','slideshow-shuffle','opening','reveal','open-latency','file-actions','undo','video-mouse','video-wheel','video-speed','video-loop','video-frame','comparison','multi-selection','compare-selected','batch-trash','batch-rename','batch-convert','strip-menus','context-targets','thumbnail-opening','strip-timeout','sorting','clipboard','export-comparison','combined-undo','image-edit','recent','favorites','edit-shortcuts','all'])
+    parser.add_argument('--development',choices=['open','info','minimap','layout','navigation','shortcuts','zoom-state','context-menu','slideshow-click','slideshow-effects','slideshow-shuffle','opening','reveal','open-latency','file-actions','undo','video-mouse','video-wheel','video-seek-lifecycle','video-speed','video-loop','video-frame','comparison','multi-selection','compare-selected','batch-trash','batch-rename','batch-convert','strip-menus','context-targets','thumbnail-opening','strip-timeout','sorting','clipboard','export-comparison','combined-undo','image-edit','recent','favorites','edit-shortcuts','all'])
     args=parser.parse_args()
-    if args.development in ('video-mouse','video-wheel', 'undo', 'video-frame', 'comparison', 'multi-selection', 'compare-selected', 'batch-trash', 'batch-rename', 'batch-convert', 'strip-menus','context-targets', 'strip-timeout', 'sorting', 'clipboard', 'export-comparison', 'combined-undo', 'image-edit') and args.session != 'x11':
+    if args.development in ('video-mouse','video-wheel','video-seek-lifecycle', 'undo', 'video-frame', 'comparison', 'multi-selection', 'compare-selected', 'batch-trash', 'batch-rename', 'batch-convert', 'strip-menus','context-targets', 'strip-timeout', 'sorting', 'clipboard', 'export-comparison', 'combined-undo', 'image-edit') and args.session != 'x11':
         parser.error(f'{args.development} requires real X11 input from xdotool')
     if os.environ.get('PIVRA_TOOLBAR_PRIVATE_BUS')!='1':
         fixture_parent = None
@@ -36,9 +36,12 @@ def main():
         fixture += ['-f','lavfi','-i','sine=frequency=440:sample_rate=48000',
                     '-c:a','aac','-x264-params',
                     'colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off']
-    duration = {'video-mouse': '25', 'video-wheel': '90', 'video-speed': '12', 'video-loop': '12', 'video-frame': '12', 'export-comparison': '8'}.get(args.development, '1')
+    duration = {'video-mouse': '25', 'video-wheel': '90', 'video-seek-lifecycle': '25', 'video-speed': '12', 'video-loop': '12', 'video-frame': '12', 'export-comparison': '8'}.get(args.development, '1')
     if args.development not in ('undo', 'comparison'):
         subprocess.run(fixture + ['-t',duration,'-c:v','libx264','-pix_fmt','yuv420p',str(video)],check=True)
+    if args.development == 'video-seek-lifecycle':
+        subprocess.run(fixture + ['-t', duration, '-c:v', 'libvpx-vp9',
+                                 str(video.with_suffix('.webm'))], check=True)
     subprocess.run(['cargo','build','--locked','--example','slideshow_probe'],cwd=ROOT,check=True)
     env=dict(os.environ,GTK_A11Y='none',PIVRA_TRACE_SLIDESHOW='1')
     if args.development == 'open-latency':

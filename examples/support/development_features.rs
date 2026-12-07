@@ -1063,6 +1063,37 @@ pub(super) fn zoom_state(app: &adw::Application) {
     );
 }
 
+fn x11_popup_pointer(popup: &gtk::Popover, row: &gtk::Widget, click: bool) {
+    let bounds = row.compute_bounds(popup).unwrap();
+    let (tx, ty) = popup.surface_transform();
+    let mut x = f64::from(bounds.x() + bounds.width() / 2.) + tx;
+    let mut y = f64::from(bounds.y() + bounds.height() / 2.) + ty;
+    let mut surface = popup.surface();
+    while let Some(child) = surface.and_downcast::<gtk::gdk::Popup>() {
+        x += f64::from(child.position_x());
+        y += f64::from(child.position_y());
+        surface = child.parent();
+    }
+    let active = std::process::Command::new("xdotool")
+        .arg("getactivewindow")
+        .output()
+        .unwrap();
+    assert!(active.status.success());
+    let xid = std::str::from_utf8(&active.stdout).unwrap().trim();
+    let mut command = std::process::Command::new("xdotool");
+    command.args([
+        "mousemove",
+        "--window",
+        xid,
+        &x.round().to_string(),
+        &y.round().to_string(),
+    ]);
+    if click {
+        command.args(["click", "1"]);
+    }
+    assert!(command.status().unwrap().success());
+}
+
 pub(super) fn context_menu(app: &adw::Application) {
     fn rows(menu: &gtk::Popover) -> Vec<gtk::Button> {
         let mut result = Vec::new();
@@ -1287,6 +1318,46 @@ pub(super) fn context_menu(app: &adw::Application) {
             .parent(),
         menu.surface()
     );
+    if menu.display().type_().name() == "GdkX11Display" {
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = changes.clone();
+        let visibility = child.connect_visible_notify(move |_| observed.set(observed.get() + 1));
+        let activated = std::rc::Rc::new(std::cell::Cell::new(0));
+        let clicks = activated.clone();
+        let clicked = modes.connect_clicked(move |_| clicks.set(clicks.get() + 1));
+        for n in 1..=20 {
+            x11_popup_pointer(&menu, modes.upcast_ref(), true);
+            wait("real parent button click", || {
+                activated.get() == n || changes.get() != 0
+            });
+            assert!(menu.is_mapped() && child.is_mapped());
+            assert_eq!(
+                changes.get(),
+                0,
+                "native parent click toggled the open submenu"
+            );
+        }
+        let first = rows(&child).remove(0);
+        let entered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let inside = entered.clone();
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_enter(move |_, _, _| inside.set(true));
+        first.add_controller(motion.clone());
+        x11_popup_pointer(&child, first.upcast_ref(), false);
+        wait("pointer entered the real child popup", || entered.get());
+        assert_eq!(changes.get(), 0);
+        assert!(menu.is_mapped() && child.is_mapped());
+        first.remove_controller(&motion);
+        child.disconnect(visibility);
+        modes.disconnect(clicked);
+        // Move the real pointer to the root row before continuing with
+        // synthetic crossing events in the rest of the probe.
+        x11_popup_pointer(&menu, modes.upcast_ref(), false);
+        pump();
+        eprintln!(
+            "PASS 20 native submenu parent clicks and child entry with zero visibility transitions"
+        );
+    }
     hover.emit_by_name::<()>("leave", &[]);
     assert!(
         menu.is_visible() && child.is_visible(),
@@ -1482,7 +1553,28 @@ pub(super) fn context_menu(app: &adw::Application) {
     );
     assert!(!labels(&menu).iter().any(|name| name == "Edit Image"));
     assert_eq!(hint("context-action-media-info"), "(I)");
-    menu.popdown();
+    if menu.display().type_().name() == "GdkX11Display" {
+        let modes = widget(&window, "display-mode-submenu-button");
+        let child = widget(&window, "display-mode-submenu");
+        wait("new menu rows allocated", || {
+            modes.is_mapped() && modes.width() > 0
+        });
+        x11_popup_pointer(&menu, &modes, true);
+        wait("real click opens a closed submenu", || child.is_mapped());
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(["mousemove", "0", "0", "click", "1"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        wait("outside click dismisses both popup surfaces", || {
+            !menu.is_mapped() && !child.is_mapped()
+        });
+        eprintln!("PASS real click opens a closed submenu and outside click dismisses both popups");
+    } else {
+        menu.popdown();
+    }
     window.close();
     eprintln!(
         "PASS context menu: uniform rows/check geometry, title/reopen stability, cancelled 200ms hover, sibling/gap lifecycle, owned popup surfaces, native keyboard/action routing, real window focus transfer/hide cleanup, photo/video actions, shared Open chooser/cancel/same viewer; native GNOME pointer/edge behavior NOT TESTED"

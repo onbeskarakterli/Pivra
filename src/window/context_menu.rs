@@ -276,6 +276,9 @@ pub(super) fn append_scoped_cascade(
     arrow.set_icon_name(Some("pan-end-symbolic"));
     arrow.set_opacity(1.);
     let child = gtk::Popover::builder()
+        // The root owns the outside-click grab. A second autohiding
+        // popup treats a click on its own parent row as an outside click.
+        .autohide(false)
         .has_arrow(false)
         .accessible_role(gtk::AccessibleRole::Menu)
         .build();

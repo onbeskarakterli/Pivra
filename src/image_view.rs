@@ -28,6 +28,8 @@ mod video_controls;
 mod video_inhibit;
 #[path = "video_loop.rs"]
 pub(crate) mod video_loop;
+#[path = "video_positions.rs"]
+mod video_positions;
 #[path = "video_speed.rs"]
 pub(crate) mod video_speed;
 #[path = "image_view/zoom_feedback.rs"]
@@ -65,7 +67,7 @@ pub(super) struct ImageView {
     video_ready_handler: Rc<RefCell<Option<glib::SignalHandlerId>>>,
     video_transform: Rc<RefCell<Transform>>,
     video_path: Rc<RefCell<Option<PathBuf>>>,
-    video_positions: Rc<RefCell<std::collections::HashMap<PathBuf, i64>>>,
+    video_positions: Rc<RefCell<video_positions::ResumePositions>>,
 
     video_controls: video_controls::Controls,
     status: gtk::Label,
@@ -128,7 +130,7 @@ impl ImageView {
         video.set_visible(false);
         let video_stream: Rc<RefCell<Option<gtk::MediaFile>>> = Rc::default();
         let video_path = Rc::default();
-        let video_positions = Rc::default();
+        let video_positions = Rc::new(RefCell::new(video_positions::ResumePositions::new()));
         overlay.add_overlay(&video);
         overlay.set_measure_overlay(&video, false);
         overlay.add_overlay(&status);
@@ -1016,13 +1018,9 @@ impl ImageView {
         });
         self.video_error_handler.replace(Some(handler));
         media.set_loop(resume.is_some_and(|s| s.3));
-        let resume_at = resume.map(|s| s.4).unwrap_or_else(|| {
-            self.video_positions
-                .borrow()
-                .get(path)
-                .copied()
-                .unwrap_or(0)
-        });
+        let resume_at = resume
+            .map(|s| s.4)
+            .unwrap_or_else(|| self.video_positions.borrow().get(path).unwrap_or(0));
         if resume_at > 0 {
             // MediaFile prepares asynchronously; a seek before preparation
             // may be ignored. Apply the stored timestamp once prepared.
@@ -1112,7 +1110,7 @@ impl ImageView {
             if let Some(path) = path {
                 let timestamp = stream.timestamp();
                 if stream.is_prepared() && timestamp > 0 && timestamp < stream.duration() {
-                    self.video_positions.borrow_mut().insert(path, timestamp);
+                    self.video_positions.borrow_mut().remember(path, timestamp);
                 }
             }
             // The owned prototype must stop even if a UI signal retains its

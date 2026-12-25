@@ -98,3 +98,12 @@ From [V0.2.9 progress](../development/V0.2.9_PROGRESS.md):
 
 The candidate is **not published**: no tag exists, AUR still serves
 `0.2.8-1`, and the stable GitHub release is pending.
+## Native Arch candidate acceptance — 2026-12-25
+
+- Candidate commit: `8ac8037`.
+- Native Arch clean package build: PASS.
+- ELF, version, helper, LGPL, modified sources and 184 locked crate sources: PASS.
+- Package: `pivra-0.2.9-1-x86_64.pkg.tar.zst`.
+- Package SHA-256: `f248cb0a1bb402599f8023524c8cf495fe4e00d047fa180325cc1932ca22db42`.
+- Installation confirmed by the owner.
+- Native GUI acceptance was not separately recorded in this step.

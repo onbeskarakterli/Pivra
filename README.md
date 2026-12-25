@@ -4,15 +4,15 @@ Pivra is a native Linux photo and video viewer built with Rust, GTK4 and
 libadwaita. It is designed for GNOME, with folder browsing, zoom and fullscreen
 slideshow. Native package and desktop acceptance has been recorded on Arch Linux.
 
-**Current stable release: v0.2.8.** Available on GitHub and AUR.
-[GitHub release](https://github.com/onbeskarakterli/Pivra/releases/tag/v0.2.8) ·
+**Stable release source: v0.2.9.** Check the release and package pages for
+availability.
+[GitHub release](https://github.com/onbeskarakterli/Pivra/releases/tag/v0.2.9) ·
 [AUR package](https://aur.archlinux.org/packages/pivra) ·
-[Stable release notes](docs/releases/PIVRA_V0.2.8_RELEASE_NOTES.md)
+[Stable release notes](docs/releases/PIVRA_V0.2.9_RELEASE_NOTES.md)
 
-## Install stable v0.2.8
+## Install stable v0.2.9
 
-On Arch Linux, install `pivra` with your AUR helper. The published package
-version is `0.2.8-1`.
+On Arch Linux, check that the AUR page lists `0.2.9-1`, then install `pivra`:
 
 ```sh
 yay -S pivra
@@ -21,7 +21,7 @@ yay -S pivra
 To build the stable source from GitHub, use the release tag:
 
 ```sh
-git clone --branch v0.2.8 --depth 1 https://github.com/onbeskarakterli/Pivra.git
+git clone --branch v0.2.9 --depth 1 https://github.com/onbeskarakterli/Pivra.git
 cd Pivra
 make deps
 make build
@@ -37,13 +37,20 @@ See the [Linux build guide](docs/packaging/README.md).
 
 Open a photo or video from the **Open File** button, with Ctrl+O, from your
 file manager, or with `pivra /path/to/media` to browse its folder. Right-click
-media for file, viewing and playback actions. The information panel shows
-available metadata, and the thumbnail strip can filter photos and videos.
-Pivra supports secure Glycin photo decoding, EXIF orientation, cursor zoom
-and panning with an interactive minimap, and fullscreen slideshow. JPEG and
-PNG have desktop file associations. Opening other admitted formats, including
-GIF, WebP and APNG, depends on installed secure loaders. Video playback depends
-on installed codecs. [Image format coverage](docs/architecture/IMAGE_FORMAT_SUPPORT.md)
+media for file, viewing, playback and batch actions. Edit still photos
+non-destructively with rotate, mirror, crop and resize, save over the original
+or under a new filename, and convert a single image to PNG or JPEG. Mark
+multiple thumbnails to compare two photos side by side, batch-convert, rename,
+copy, move or trash them with one grouped Undo. Recent Media and Favorites
+appear in the empty window, and media can be sorted by name, modified date,
+size or type. Video A–B loops, playback speed and frame export are available.
+The information panel shows available metadata, and the thumbnail strip can
+filter photos and videos. Pivra supports secure Glycin photo decoding, EXIF
+orientation, cursor zoom and panning with an interactive minimap, and
+fullscreen slideshow. JPEG and PNG have desktop file associations. Opening
+other admitted formats, including GIF, WebP and APNG, depends on installed
+secure loaders. Video playback depends on installed codecs.
+[Image format coverage](docs/architecture/IMAGE_FORMAT_SUPPORT.md)
 
 | Shortcut | Action |
 | --- | --- |
@@ -53,33 +60,12 @@ on installed codecs. [Image format coverage](docs/architecture/IMAGE_FORMAT_SUPP
 | Ctrl + wheel, drag | Zoom at the pointer, pan |
 | T | Toggle the thumbnail strip |
 | I | Toggle media information |
-| F2 | Rename the current file |
+| F2 | Rename the current file, or preview a batch rename with marks |
 | F or F11 | Toggle fullscreen |
 | F5 | Start fullscreen slideshow |
 | Space | Pause/resume slideshow or video playback |
 | Escape | Leave slideshow or fullscreen, or close the ordinary viewer |
 | Delete | Move the selected file to Trash if supported by the desktop |
-
-Click a video once to play or pause, or twice to toggle fullscreen.
-Slideshow photos use the chosen interval and advance on a left-click.
-Video slides play to completion. Choose Fade, a slide or zoom effect, or
-No transition.
-
-## Development on dev
-
-**Unreleased development version: `0.2.9-dev`.** The development branch
-adds image comparison, thumbnail multi-selection, grouped file operations
-and Undo, sorting, clipboard actions, video speed control and frame export.
-Copy To and Move To offer an explicit Overwrite choice for existing files.
-Still-photo tools cover rotation, mirroring, crop, resize, Save, Save As
-and PNG/JPEG conversion. The thumbnail selection menu groups comparison,
-batch image processing, file operations and Copy Paths. Recent Media and
-Favorites share the empty window. Video A–B loops, editable shortcuts,
-slideshow shuffle and transition duration, and touchpad pinch zoom are
-also available on dev.
-
-| Default development shortcut | Action |
-| --- | --- |
 | Ctrl+Shift+C | Compare two still images |
 | Ctrl+C | Copy selected files to the desktop clipboard |
 | Ctrl+Z | Undo the latest reversible file operation |
@@ -89,19 +75,34 @@ also available on dev.
 | R / Shift+R | Rotate the current still image clockwise / counterclockwise |
 | A / B | Set the current video's A–B loop endpoints |
 
-[Development features and acceptance checklist](docs/development/V0.2.9_FEATURES.md) ·
-[Development guide](docs/development/README.md)
-The [validation record](docs/releases/PIVRA_V0.2.8_RC_VALIDATION.md) tracks
-the evidence and distribution status for v0.2.8.
+Shortcuts are customizable in the Keyboard Shortcuts dialog, and context menus
+show the effective shortcut for each action.
+
+Click a video once to play or pause, or twice to toggle fullscreen.
+Slideshow photos use the chosen interval and advance on a left-click.
+Video slides play to completion. Choose Fade, a slide or zoom effect, or
+No transition.
+
+## Development on dev
+
+For development builds, see the [development guide](docs/development/README.md).
+The [validation record](docs/releases/PIVRA_V0.2.9_RC_VALIDATION.md) tracks
+the accepted package and the remaining publication gates for v0.2.9.
 
 ## Limitations
 
-Still-image editing and batch conversion are unreleased. The regular
-still-image budget is up to 64 MP, 32,768 pixels per edge and 64 MiB input,
-with additional limits for animation. DNG requires the optional experimental
-decoder and explicit opt-in. The stable AUR package leaves that helper disabled.
-Complete HDR output and color-managed editing remain open.
+Pivra remains a viewer first. Complete HDR output and color-managed editing
+remain open. The regular still-image budget is up to 64 MP, 32,768 pixels per
+edge and 64 MiB input, with additional limits for animation. Editing entries
+warn before editing sources above the export budget, and the accepted 24 MP
+editing limit is retained. DNG requires the optional experimental decoder and
+explicit opt-in. The stable AUR package leaves that helper disabled.
 [Color management roadmap](docs/architecture/COLOR_MANAGEMENT_AND_HDR_ROADMAP.md)
+
+Stock GTK video hit a GStreamer GstPlay shutdown crash on exit with
+GStreamer 1.28.9. The upstream fix shipped in 1.28.10 and passed native
+retest; older stacks can still hit it, and Pivra's own GPU adapter was never
+affected. Video playback rate requires the Pivra OpenGL adapter.
 
 Eligible BT.709 SDR video uses the OpenGL color adapter, with recorded native
 AMD acceptance. Intel/NVIDIA, Vulkan interoperability and native HDR

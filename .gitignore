@@ -16,3 +16,7 @@ Thumbs.db
 
 # Local Arch packaging build cache
 /packaging/arch/.pivra-cache/
+
+# Local release source configuration and generated SRCINFO
+/packaging/arch/.SRCINFO
+/packaging/arch/release-source.conf

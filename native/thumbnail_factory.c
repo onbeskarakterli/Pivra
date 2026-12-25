@@ -49,9 +49,39 @@ static int same(const struct stat *a, const struct stat *b) {
         a->st_mtim.tv_sec==b->st_mtim.tv_sec && a->st_mtim.tv_nsec==b->st_mtim.tv_nsec &&
         a->st_ctim.tv_sec==b->st_ctim.tv_sec && a->st_ctim.tv_nsec==b->st_ctim.tv_nsec;
 }
+/* Probe mode (argc==4): <uri> <mime> <mtime> answers the Rust factory_probe
+ * contract — stdout "1\n" (eligible) or "0\n" (ineligible) on exit 0, inside
+ * its 1 s bound. Read-only by design: no generation, no cache writes, no
+ * thumbnailer subprocesses; can_thumbnail only consults registered
+ * thumbnailer metadata. Input guards mirror the generation path, so any input
+ * the generator would reject with exit 2 is rejected here as well. */
+static int probe_eligibility(const char *uri, const char *mime, const char *mtime_arg) {
+    errno=0; char *end=NULL;
+    gint64 mtime=g_ascii_strtoll(mtime_arg,&end,10);
+    if (errno || !end || *end || mtime<0 || (gint64)(time_t)mtime!=mtime) return 2;
+    GFile *file=g_file_new_for_uri(uri);
+    char *path=g_file_get_path(file);
+    struct stat before;
+    int probe=2;
+    if (path && !stat(path,&before) && S_ISREG(before.st_mode) &&
+        before.st_size<=(g_str_has_prefix(mime,"video/") ? (gint64)8*1024*1024*1024 : (gint64)64*1024*1024) &&
+        before.st_mtime==(time_t)mtime) {
+        GnomeDesktopThumbnailFactory *factory=gnome_desktop_thumbnail_factory_new(GNOME_DESKTOP_THUMBNAIL_SIZE_NORMAL);
+        if (factory) {
+            puts(gnome_desktop_thumbnail_factory_can_thumbnail(factory,uri,mime,(time_t)mtime) ? "1" : "0");
+            probe=0;
+            g_object_unref(factory);
+        }
+    }
+    g_object_unref(file);
+    g_free(path);
+    return probe;
+}
 int main(int argc, char **argv) {
-    if (argc!=5 || strlen(argv[1])>16384 || strlen(argv[2])>256) return 2;
-    if (strcmp(argv[4],"missing") && strcmp(argv[4],"stale")) return 2;
+    if (argc!=4 && argc!=5) return 2;
+    if (strlen(argv[1])>16384 || strlen(argv[2])>256) return 2;
+    if (argc==5 && strcmp(argv[4],"missing") && strcmp(argv[4],"stale")) return 2;
+    if (argc==4) return probe_eligibility(argv[1],argv[2],argv[3]);
     /* Native Arch A/B/A confirmed 1GiB rejects valid Glycin mmap reservations.
      * Bound virtual address space at 2GiB; this is not a resident-RAM budget. */
     struct rlimit memory={2048UL*1024*1024,2048UL*1024*1024};
